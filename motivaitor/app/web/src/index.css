@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: #f6f7f4;
+  color: #0f172a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+::selection {
+  background: #a7f3d0;
+  color: #064e3b;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  background: #0b1220;
+  color: #e2e8f0;
+}
+
+:root[data-theme='dark'] body {
+  background: #0b1220;
+  color: #e2e8f0;
+}
+
+:root[data-theme='dark'] .bg-white { background-color: #111827; }
+:root[data-theme='dark'] .bg-slate-50,
+:root[data-theme='dark'] .bg-slate-50\/70,
+:root[data-theme='dark'] .bg-slate-50\/80 { background-color: #0f172a; }
+:root[data-theme='dark'] .bg-slate-100 { background-color: #1e293b; }
+:root[data-theme='dark'] .bg-slate-200 { background-color: #334155; }
+:root[data-theme='dark'] .bg-blue-50 { background-color: #172554; }
+:root[data-theme='dark'] .bg-rose-50 { background-color: #4c0519; }
+:root[data-theme='dark'] .bg-rose-100 { background-color: #881337; }
+:root[data-theme='dark'] .bg-emerald-50 { background-color: #052e25; }
+:root[data-theme='dark'] .bg-emerald-100 { background-color: #064e3b; }
+:root[data-theme='dark'] .bg-amber-50 { background-color: #451a03; }
+:root[data-theme='dark'] .bg-emerald-700 { background-color: #047857; }
+:root[data-theme='dark'] .hover\:bg-slate-50:hover { background-color: #1e293b; }
+:root[data-theme='dark'] .hover\:bg-slate-100:hover { background-color: #334155; }
+:root[data-theme='dark'] .hover\:bg-emerald-50:hover { background-color: #064e3b; }
+:root[data-theme='dark'] .hover\:bg-emerald-800:hover { background-color: #065f46; }
+:root[data-theme='dark'] .hover\:bg-rose-50:hover { background-color: #881337; }
+:root[data-theme='dark'] .hover\:bg-rose-100:hover { background-color: #9f1239; }
+:root[data-theme='dark'] .hover\:bg-slate-800:hover { background-color: #1e293b; }
+
+:root[data-theme='dark'] .text-slate-400 { color: #94a3b8; }
+:root[data-theme='dark'] .text-slate-500 { color: #cbd5e1; }
+:root[data-theme='dark'] .text-slate-600 { color: #dbe4ee; }
+:root[data-theme='dark'] .text-slate-700 { color: #e2e8f0; }
+:root[data-theme='dark'] .text-slate-800 { color: #f1f5f9; }
+:root[data-theme='dark'] .text-slate-900,
+:root[data-theme='dark'] .text-slate-950 { color: #f8fafc; }
+:root[data-theme='dark'] .text-blue-700 { color: #93c5fd; }
+:root[data-theme='dark'] .text-rose-700,
+:root[data-theme='dark'] .text-rose-800 { color: #fda4af; }
+:root[data-theme='dark'] .text-emerald-700,
+:root[data-theme='dark'] .text-emerald-800 { color: #6ee7b7; }
+:root[data-theme='dark'] .text-amber-900 { color: #fde68a; }
+:root[data-theme='dark'] .hover\:text-slate-900:hover { color: #f8fafc; }
+:root[data-theme='dark'] .hover\:text-emerald-800:hover { color: #a7f3d0; }
+:root[data-theme='dark'] .hover\:text-rose-700:hover { color: #fecdd3; }
+
+:root[data-theme='dark'] .border-slate-100 { border-color: #263244; }
+:root[data-theme='dark'] .border-slate-200,
+:root[data-theme='dark'] .border-slate-200\/80 { border-color: #334155; }
+:root[data-theme='dark'] .border-slate-300 { border-color: #475569; }
+:root[data-theme='dark'] .border-rose-200 { border-color: #9f1239; }
+:root[data-theme='dark'] .border-emerald-200 { border-color: #047857; }
+:root[data-theme='dark'] .hover\:border-slate-300:hover { border-color: #64748b; }
+:root[data-theme='dark'] .hover\:border-emerald-200:hover { border-color: #047857; }
+:root[data-theme='dark'] .ring-slate-100 { --tw-ring-color: #334155; }
+:root[data-theme='dark'] .ring-blue-100 { --tw-ring-color: #1e40af; }
+:root[data-theme='dark'] .ring-rose-100 { --tw-ring-color: #9f1239; }
+:root[data-theme='dark'] .ring-emerald-100 { --tw-ring-color: #065f46; }
+:root[data-theme='dark'] .ring-emerald-200 { --tw-ring-color: #047857; }
+:root[data-theme='dark'] .placeholder\:text-slate-400::placeholder { color: #94a3b8; }
+:root[data-theme='dark'] .ai-chat-launcher { background-color: #fff; color: #0f172a; }
+:root[data-theme='dark'] .ai-chat-launcher:hover { background-color: #e2e8f0; color: #0f172a; }

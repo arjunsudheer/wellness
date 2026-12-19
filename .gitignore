@@ -208,3 +208,14 @@ __marimo__/
 
 ### VS Code ###
 .vscode/
+!.vscode/
+!.vscode/extensions.json
+
+### Node.js ###
+node_modules/
+.next/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
