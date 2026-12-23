@@ -1,71 +1,55 @@
-# Automation Scripts
+# Timebox
 
-Automation Scripts performs repetitive tasks and can setup your workflows for you. Automation Scripts are written in Bash and Powershell.
+Timebox stores each workflow in one validated JSON file. A workflow has one duration and lists of apps, web URLs, and files to open before its timer starts.
 
-## Installation Guide 
+## Requirements
 
-This section will talk about how to install the necessary components and get the automation scripts up and running on your system.
+- Node.js 18 or newer
 
-### Bash Installation Guide
+## Build and test
 
-Automation Scripts will work on computers with Bash version 3 or higher, or Powershell version 5.1 or higher.
-
-#### Mac Users
-
-If you are on Mac, then your default shell is set to zsh. Although many features across bash and zsh are similar, you will get the best results if you switch your default shell to bash. You can do so by running the following command in your terminal:
-
-```
-chsh -s bin/bash
+```sh
+cd timebox
+npm install
+npm run build
+npm test
 ```
 
-After you run this command, make sure to relaunch your terminal.
+## Create, edit, and run workflows
 
-#### Linux Users
-
-Your default shell should already be bash. You can verify this by running the following command:
-
-```
-echo $SHELL
-```
-
-If the path printed points towards bash, then you are good to go. If not, then please change your default shell to bash by following the appropriate steps for your Linux distribution.
-
-#### Windows Users
-
-By default, Windows should come with Powershell 5.1 which is compatible with Automation Scripts.
-
-### Dowloading automation scripts to your device
-
-You can clone this repository by running the following command in your terminal:
-
-```
-git clone https://github.com/arjunsudheer/automation-scripts.git
+```sh
+npm start -- create
+npm start -- list
+npm start -- show homework
+npm start -- edit homework
+npm start -- run homework
+npm start -- delete homework
 ```
 
-## Creating an alias for automation scripts
+Creating or editing asks for five values: workflow name, time in minutes, apps, web URLs, and files. Separate list items with spaces. Double-quote file paths that contain spaces, for example:
 
-Adding an alias to Automation Scripts allows you to run Automation Scripts quickly in the terminal. The following guide will show you how to set up an alias to Automation Scripts on your computer.
-
-### Mac Users
-
-To add an alias to Automation Scripts on a Mac, run the following command in your terminal:
-
-```
-echo 'alias atms="<path to automation_scripts.sh>"' >> ~/.bash_profile
+```text
+/tmp/notes.txt "/Users/me/My Files/outline.md"
 ```
 
-Make sure that you replace ```<path to automation_scripts.sh>``` with the absolute path to the automation_scripts.sh file on your computer.
+Web URLs and files open using their default applications. App entries name the applications to launch.
 
-After running the command above, restart your terminal. You should now be able to type ```atms``` in your terminal to quickly run Automation Scripts. Try running ```atms -h``` for a quick guide on how to use Automation Scripts.
+The core service exposes complete-workflow operations for the CLI, Ink UI, and future agent tools: create, update, delete, list, read, and run. The CLI collects all five answers before calling the same validated create or update operation.
 
-### Linux Users
+Workflows are stored under `~/.timebox/workflows`. Set `TIMEBOX_DATA_DIR` to use another directory.
 
-To add an alias to Automation Scripts on a Linux machine, run the following command in your terminal:
+The persisted JSON shape is versioned:
 
+```json
+{
+	"schema_version": 1,
+	"id": "homework",
+	"name": "Homework",
+	"duration_minutes": 30,
+	"apps": ["Calculator"],
+	"web_urls": ["https://example.com"],
+	"files": ["/Users/me/My Files/outline.md"]
+}
 ```
-echo 'alias atms="<path to automation_scripts.sh>"' >> ~/.bashrc
-```
 
-Make sure that you replace ```<path to automation_scripts.sh>``` with the absolute path to the automation_scripts.sh file on your computer.
-
-After running the command above, restart your terminal. You should now be able to type ```atms``` in your terminal to quickly run Automation Scripts. Try running ```atms -h``` for a quick guide on how to use Automation Scripts.
+The core model, storage, service, CLI, and tests live under `src/core`. `src/tui` contains only the Ink interface.
