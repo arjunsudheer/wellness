@@ -9,7 +9,7 @@
 	"type": "module",
 	"exports": "./dist/core/index.js",
 	"engines": {
-		"node": ">=18"
+		"node": ">=24.15.0"
 	},
 	"scripts": {
 		"build": "tsc",
@@ -22,19 +22,19 @@
 		"dist"
 	],
 	"dependencies": {
-		"ink": "^4.1.0",
-		"react": "^18.2.0"
+		"ink": "^8.0.0",
+		"react": "^19.3.1"
 	},
 	"devDependencies": {
-		"@sindresorhus/tsconfig": "^3.0.1",
-		"@types/react": "^18.0.32",
+		"@sindresorhus/tsconfig": "^9.0.0",
+		"@types/react": "^19.3.4",
 		"@vdemedes/prettier-config": "^2.0.1",
-		"eslint-config-xo-react": "^0.27.0",
-		"eslint-plugin-react": "^7.32.2",
-		"eslint-plugin-react-hooks": "^4.6.0",
-		"prettier": "^2.8.7",
-		"typescript": "^5.0.3",
-		"xo": "^0.53.1"
+		"eslint": "^10.17.0",
+		"eslint-config-xo-react": "^0.35.0",
+		"eslint-plugin-react-hooks": "^7.1.1",
+		"prettier": "^3.10.3",
+		"typescript": "^6.0.3",
+		"xo": "^5.0.1"
 	},
 	"xo": {
 		"extends": "xo-react",
@@ -43,5 +43,8 @@
 			"react/prop-types": "off"
 		}
 	},
-	"prettier": "@vdemedes/prettier-config"
+	"prettier": "@vdemedes/prettier-config",
+	"overrides": {
+		"katex": "^0.18.2"
+	}
 }
