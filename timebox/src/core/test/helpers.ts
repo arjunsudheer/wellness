@@ -40,6 +40,7 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
 		apps: [],
 		web_urls: [],
 		files: [],
+		is_run: false,
 		...overrides,
 	};
 }

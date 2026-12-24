@@ -9,6 +9,7 @@ const workflow = {
 	apps: [] as string[],
 	web_urls: [] as string[],
 	files: [] as string[],
+	is_run: false,
 };
 
 test('show formats workflow details with comma-separated items', () => {

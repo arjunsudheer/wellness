@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import {PassThrough} from 'node:stream';
 import test from 'node:test';
-import {SystemStepTimer, WorkflowClock} from '../workflow-runner.js';
+import {WorkflowClock} from '../workflow-runner.js';
 import {workflow} from './helpers.js';
 
 test('workflow clock suppresses a muted alert and announces the next threshold after unmuting', async () => {
@@ -35,20 +34,6 @@ test('workflow clock validates add-time and stop commands', async () => {
 	assert.equal(timer.stop().ok, true);
 	assert.equal((await waiting).ok, false);
 	assert.equal(timer.getSnapshot().running, false);
-});
-
-test('system timer accepts terminal commands and returns a stop result', async () => {
-	const input = new PassThrough();
-	const output = new PassThrough();
-	let outputText = '';
-	output.on('data', chunk => {outputText += chunk.toString();});
-	const timer = new SystemStepTimer(input, output, 10, true);
-	const waiting = timer.wait(workflow());
-	input.write('add 3\nshow\nquit\n');
-	const result = await waiting;
-	assert.equal(result.ok, false);
-	assert.match(outputText, /Added 3 minutes/);
-	assert.match(outputText, /left for deep-work/);
 });
 
 function delay(milliseconds: number): Promise<void> {

@@ -7,6 +7,7 @@ export type Workflow = {
 	apps: string[];
 	web_urls: string[];
 	files: string[];
+	is_run: boolean;
 };
 
 export type WorkflowInput = {
@@ -111,7 +112,7 @@ export function validateWorkflow(value: unknown): Result<Workflow> {
 	}
 	const keysResult = validateAllowedKeys(
 		value,
-		['schema_version', 'name', 'duration_minutes', 'apps', 'web_urls', 'files'],
+		['schema_version', 'name', 'duration_minutes', 'apps', 'web_urls', 'files', 'is_run'],
 		'workflow',
 	);
 	if (!keysResult.ok) return keysResult;
@@ -126,6 +127,10 @@ export function validateWorkflow(value: unknown): Result<Workflow> {
 	if (input.value.name !== value['name']) {
 		return failure('Stored workflow name must already be normalized.');
 	}
+	const isRun = value['is_run'] === undefined ? false : value['is_run'];
+	if (typeof isRun !== 'boolean') {
+		return failure('Workflow is_run must be a boolean.');
+	}
 	return success({
 		schema_version: 1,
 		name: input.value.name,
@@ -133,6 +138,7 @@ export function validateWorkflow(value: unknown): Result<Workflow> {
 		apps: input.value.apps,
 		web_urls: input.value.webUrls,
 		files: input.value.files,
+		is_run: isRun,
 	});
 }
 

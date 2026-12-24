@@ -2,13 +2,16 @@ import {homedir} from 'node:os';
 import path from 'node:path';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useApp, useInput} from 'ink';
-import {parseSpaceDelimitedList, runWorkflow, SystemActionExecutor, WorkflowClock, WorkflowStore, type TimerSnapshot} from '../core/index.js';
+import {parseSpaceDelimitedList, runWorkflow, SystemActionExecutor, WorkflowClock, WorkflowStore, type TimerSnapshot, type Workflow} from '../core/index.js';
 import {formatWorkflow} from './workflow-format.js';
 import {validatePromptAnswer} from './workflow-prompts.js';
 import {success, type Result} from '../core/result.js';
 
-type Message = {id: number; role: 'you' | 'timebox'; text: string};
-type PromptSession = {kind: 'create' | 'edit'; name?: string; values: string[]; index: number};
+type Message = {id: number; role: 'you' | 'timebox'; text: string; boldLines?: ReadonlySet<string>};
+type PromptSession = {kind: 'create' | 'edit' | 'confirm-complete'; name?: string; values: string[]; index: number};
+
+const HELP_SECTION_TITLES = new Set(['Workflows:', 'While a workflow is running:', 'Other:']);
+const STATUS_SECTION_TITLES = new Set(['Run today:', 'Not run yet:']);
 
 const CREATE_PROMPTS = ['Workflow name', 'Time in minutes', 'Apps (space separated)', 'Web URLs (space separated)', 'Files (quote paths with spaces)'];
 const EDIT_PROMPTS = ['Time in minutes', 'Apps (space separated)', 'Web URLs (space separated)', 'Files (quote paths with spaces)'];
@@ -22,7 +25,7 @@ export default function App() {
 	const [size, setSize] = useState({columns: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24});
 	const [input, setInput] = useState('');
 	const [messages, setMessages] = useState<Message[]>([
-		{id: 0, role: 'timebox', text: 'Welcome to Timebox. Type /help to see commands. Plain text is sent to the agent.'},
+		{id: 0, role: 'timebox', text: 'Welcome to Timebox! Type /help to see commands, or type a message to send to the agent.'},
 	]);
 	const [scrollOffset, setScrollOffset] = useState(0);
 	const [prompt, setPrompt] = useState<PromptSession>();
@@ -50,16 +53,49 @@ export default function App() {
 	}, []);
 
 	useEffect(() => {
+		if (!process.stdout.isTTY) return;
+		process.stdout.write('\u001B[?1007h');
+		return () => {
+			process.stdout.write('\u001B[?1007l');
+		};
+	}, []);
+
+	useEffect(() => {
 		setTimerSnapshot(timer.getSnapshot());
-		const interval = setInterval(() => setTimerSnapshot(timer.getSnapshot()), 60_000);
-		return () => clearInterval(interval);
 	}, [timer]);
 
-	const addMessage = (role: Message['role'], text: string) => {
-		setMessages(previous => [...previous, {id: nextId.current++, role, text}]);
+	useEffect(() => {
+		if (!runningWorkflowName) return;
+		const interval = setInterval(() => {
+			const snapshot = timer.getSnapshot();
+			if (!snapshot.running) return;
+			setTimerSnapshot(previous => {
+				const previousMinutes = Math.max(0, Math.ceil(previous.remainingSeconds / 60));
+				const nextMinutes = Math.max(0, Math.ceil(snapshot.remainingSeconds / 60));
+				if (
+					previous.running === snapshot.running
+					&& previous.workflow === snapshot.workflow
+					&& previous.muted === snapshot.muted
+					&& previousMinutes === nextMinutes
+				) {
+					return previous;
+				}
+				return snapshot;
+			});
+		}, 1000);
+		return () => clearInterval(interval);
+	}, [runningWorkflowName, timer]);
+
+	const syncTimerSnapshot = () => {
+		const snapshot = timer.getSnapshot();
+		setTimerSnapshot(previous => (snapshot.running || !runningWorkflowName ? snapshot : {...previous, muted: snapshot.muted}));
+	};
+
+	const addMessage = (role: Message['role'], text: string, boldLines?: ReadonlySet<string>) => {
+		setMessages(previous => [...previous, {id: nextId.current++, role, text, ...(boldLines ? {boldLines} : {})}]);
 		setScrollOffset(0);
 	};
-	const respond = (text: string) => addMessage('timebox', text);
+	const respond = (text: string, boldLines?: ReadonlySet<string>) => addMessage('timebox', text, boldLines);
 
 	/**
 	 * Persists a fully collected create or edit prompt session.
@@ -92,7 +128,7 @@ export default function App() {
 	 * @param answer Raw value entered for the active prompt.
 	 */
 	const submitPromptAnswer = async (answer: string) => {
-		if (!prompt) return;
+		if (!prompt || prompt.kind === 'confirm-complete') return;
 		const validation = validatePromptAnswer(prompt.kind, prompt.index, answer);
 		if (!validation.ok) {
 			respond(`Invalid ${promptLabels(prompt)[prompt.index]?.toLowerCase()}: ${validation.message} Try again.`);
@@ -128,6 +164,20 @@ export default function App() {
 		const command = raw.trim();
 		if (prompt) {
 			addMessage('you', command || '(empty)');
+			if (prompt.kind === 'confirm-complete') {
+				const answer = command.toLowerCase();
+				if (answer === 'y' || answer === 'yes') {
+					const updated = await store.setRunStatus(prompt.name!, true);
+					setPrompt(undefined);
+					respond(updated.ok ? `Marked ${prompt.name} as complete for today.` : updated.message);
+				} else if (answer === 'n' || answer === 'no' || answer === '/cancel') {
+					setPrompt(undefined);
+					respond(`Okay, ${prompt.name} wasn't marked as complete.`);
+				} else {
+					respond('Please answer y or n.');
+				}
+				return;
+			}
 			if (command === '/cancel') {
 				setPrompt(undefined);
 				respond('Workflow editing cancelled.');
@@ -148,11 +198,31 @@ export default function App() {
 		const workflowName = args[0];
 		switch (name?.toLowerCase()) {
 				case 'help':
-					respond(helpText());
+					respond(helpText(), HELP_SECTION_TITLES);
 					break;
 				case 'list': {
 					const result = await store.listNames();
 					respond(!result.ok ? result.message : result.value.length ? result.value.join('\n') : 'No workflows yet. Use /create to add one.');
+					break;
+				}
+				case 'status': {
+					const listed = await store.listNames();
+					if (!listed.ok) {
+						respond(listed.message);
+						break;
+					}
+					if (!listed.value.length) {
+						respond('No workflows yet. Use /create to add one.');
+						break;
+					}
+					const results = await Promise.all(listed.value.map(workflowName => store.read(workflowName)));
+					const invalid = results.find(result => !result.ok);
+					if (invalid && !invalid.ok) {
+						respond(invalid.message);
+						break;
+					}
+					const workflows = results.flatMap(result => (result.ok ? [result.value] : []));
+					respond(formatStatus(workflows), STATUS_SECTION_TITLES);
 					break;
 				}
 				case 'show': {
@@ -223,23 +293,33 @@ export default function App() {
 					workflow,
 					action => actions.execute(action),
 					current => timer.wait(current),
-				).then(result => {
-						setTimerSnapshot(timer.getSnapshot());
-						respond(result.ok ? `Timer finished for ${workflow.name}.` : result.message);
-					}).finally(() => {
-						setRunningWorkflowName('');
-					});
+				).then(async result => {
+					setTimerSnapshot(timer.getSnapshot());
+					if (result.ok) {
+						const updated = await store.setRunStatus(workflow.name, true);
+						respond(updated.ok
+							? `Timer finished for ${workflow.name}. Marked as complete for today.`
+							: `Timer finished for ${workflow.name}, but couldn't save status: ${updated.message}`);
+					} else if (result.message === 'Workflow stopped by user.') {
+						setPrompt({kind: 'confirm-complete', name: workflow.name, values: [], index: 0});
+						respond(`Stopped ${workflow.name}. Mark it as complete for today? (y/n)`);
+					} else {
+						respond(result.message);
+					}
+				}).finally(() => {
+					setRunningWorkflowName('');
+				});
 					break;
 				}
 				case 'mute':
 					timer.mute();
-					setTimerSnapshot(timer.getSnapshot());
-					respond('Timer announcements muted.');
+					syncTimerSnapshot();
+					respond('Timer reminders muted.');
 					break;
 				case 'unmute':
 					timer.unmute();
-					setTimerSnapshot(timer.getSnapshot());
-					respond('Timer announcements unmuted.');
+					syncTimerSnapshot();
+					respond('Timer reminders unmuted.');
 					break;
 				case 'add': {
 					const minutes = Number(workflowName);
@@ -267,17 +347,46 @@ export default function App() {
 		}
 	};
 
+	const width = Math.max(20, size.columns - 4);
+	const viewportHeight = Math.max(3, size.rows - 5);
+	const transcriptLines = messages.flatMap(message => wrapMessage(message, width));
+	const maxScroll = Math.max(0, transcriptLines.length - viewportHeight);
+	const clampedScrollOffset = Math.min(scrollOffset, maxScroll);
+	const visibleLines = transcriptLines.slice(maxScroll - clampedScrollOffset, maxScroll - clampedScrollOffset + viewportHeight);
+	const scrollbar = computeScrollbar(transcriptLines.length, viewportHeight, clampedScrollOffset);
+	const workflowStatus = runningWorkflowName || timerSnapshot.workflow || 'idle';
+
+	const scrollBy = (delta: number) => {
+		setScrollOffset(offset => Math.max(0, Math.min(maxScroll, Math.min(offset, maxScroll) + delta)));
+	};
+
 	useInput((character, key) => {
 		if (key.ctrl && character === 'c') {
 			exit();
 			return;
 		}
-		if (key.pageUp || (key.upArrow && !input)) {
-			setScrollOffset(offset => Math.min(maxScroll, offset + Math.max(1, viewportHeight - 1)));
+		if (key.pageUp) {
+			scrollBy(Math.max(1, viewportHeight - 1));
 			return;
 		}
-		if (key.pageDown || (key.downArrow && !input)) {
-			setScrollOffset(offset => Math.max(0, offset - Math.max(1, viewportHeight - 1)));
+		if (key.pageDown) {
+			scrollBy(-Math.max(1, viewportHeight - 1));
+			return;
+		}
+		if (key.upArrow) {
+			scrollBy(1);
+			return;
+		}
+		if (key.downArrow) {
+			scrollBy(-1);
+			return;
+		}
+		if (key.home && !input) {
+			setScrollOffset(maxScroll);
+			return;
+		}
+		if (key.end && !input) {
+			setScrollOffset(0);
 			return;
 		}
 		if (key.return) {
@@ -293,22 +402,28 @@ export default function App() {
 		if (!key.ctrl && !key.meta && character) setInput(value => value + character);
 	});
 
-	const width = Math.max(20, size.columns - 4);
-	const viewportHeight = Math.max(3, size.rows - 5);
-	const transcriptLines = messages.flatMap(message => wrapMessage(message, width));
-	const maxScroll = Math.max(0, transcriptLines.length - viewportHeight);
-	const visibleLines = transcriptLines.slice(maxScroll - scrollOffset, maxScroll - scrollOffset + viewportHeight);
-	const workflowStatus = runningWorkflowName || timerSnapshot.workflow || 'idle';
-
 	return (
 		<Box flexDirection="column" width={size.columns} height={size.rows}>
-			<Box flexDirection="column" flexGrow={1} paddingX={1} overflow="hidden">
-				{visibleLines.map(line => <Text key={line.key} {...(line.role === 'you' ? {color: 'cyan'} : {})}>{line.first && <Text bold>{line.role === 'you' ? 'you › ' : 'timebox › '}</Text>}{line.text}</Text>)}
+			<Box flexDirection="row" flexGrow={1} paddingX={1} overflow="hidden">
+				<Box flexDirection="column" flexGrow={1} overflow="hidden">
+					{visibleLines.map(line => (
+						<Text key={line.key} {...(line.role === 'you' ? {color: 'cyan'} : {})}>
+							{line.first && <Text bold>{line.role === 'you' ? 'you › ' : 'timebox › '}</Text>}
+							{line.bold ? <Text bold>{line.text}</Text> : line.text}
+						</Text>
+					))}
+				</Box>
+				<Box flexDirection="column" width={1} marginLeft={1} flexShrink={0}>
+					{scrollbar && Array.from({length: viewportHeight}, (_, row) => {
+						const isThumb = row >= scrollbar.top && row < scrollbar.top + scrollbar.height;
+						return <Text key={row} color={isThumb ? 'cyan' : 'gray'}>{isThumb ? '┃' : '│'}</Text>;
+					})}
+				</Box>
 			</Box>
-			<Box paddingX={1} height={1} overflow="hidden"><Text color="gray">{'─'.repeat(size.columns - 2)}</Text></Box>
+			<Box paddingX={1} height={1} overflow="hidden"><Text color="gray">{buildDivider(size.columns, maxScroll, clampedScrollOffset)}</Text></Box>
 			<Box paddingX={1} justifyContent="space-between">
 				<Text>WORKFLOW <Text color={workflowStatus === 'idle' ? 'gray' : 'cyan'}>{workflowStatus}</Text></Text>
-				<Text>TIME <Text color="yellow">{timerSnapshot.running ? formatTime(timerSnapshot.remainingSeconds) : '--:--'}</Text></Text>
+				<Text>TIME <Text color="yellow">{timerSnapshot.running ? formatMinutes(timerSnapshot.remainingSeconds) : '--'}</Text></Text>
 				<Text>ALERTS <Text color={timerSnapshot.muted ? 'red' : 'green'}>{timerSnapshot.muted ? 'muted' : 'on'}</Text></Text>
 			</Box>
 			<Box borderStyle="round" borderColor="gray" paddingX={1} height={3}>
@@ -318,7 +433,7 @@ export default function App() {
 	);
 }
 
-type TranscriptLine = {key: string; role: Message['role']; text: string; first: boolean};
+type TranscriptLine = {key: string; role: Message['role']; text: string; first: boolean; bold?: boolean};
 
 /**
  * Wraps a transcript message to the available width while preserving its speaker label.
@@ -326,29 +441,89 @@ type TranscriptLine = {key: string; role: Message['role']; text: string; first: 
  * @param width Available text columns.
  * @returns Display lines with stable keys and role metadata.
  */
-function wrapMessage(message: Message, width: number): TranscriptLine[] {
+export function wrapMessage(message: Message, width: number): TranscriptLine[] {
 	const label = `${message.role === 'you' ? 'you › ' : 'timebox › '}`;
 	const textWidth = Math.max(8, width - label.length);
 	const pieces = message.text.split('\n').flatMap(line => {
-		if (!line) return [''];
-		const result: string[] = [];
+		const bold = Boolean(message.boldLines?.has(line));
+		if (!line) return [{text: '', bold}];
+		const result: Array<{text: string; bold: boolean}> = [];
 		let current = '';
 		for (const word of line.split(/\s+/)) {
-			if (current && current.length + word.length + 1 > textWidth) {
-				result.push(current);
-				current = word;
-			} else {
-				current += `${current ? ' ' : ''}${word}`;
+			if (!word) continue;
+			for (const chunk of splitLongWord(word, textWidth)) {
+				if (current && current.length + chunk.length + 1 > textWidth) {
+					result.push({text: current, bold});
+					current = chunk;
+				} else {
+					current += `${current ? ' ' : ''}${chunk}`;
+				}
 			}
 		}
-		result.push(current);
+		result.push({text: current, bold});
 		return result;
 	});
-	return pieces.map((text, index) => ({key: `${message.id}-${index}`, role: message.role, text: `${index === 0 ? '' : ' '.repeat(label.length)}${text}`, first: index === 0}));
+	return pieces.map((piece, index) => ({
+		key: `${message.id}-${index}`,
+		role: message.role,
+		text: `${index === 0 ? '' : ' '.repeat(label.length)}${piece.text}`,
+		first: index === 0,
+		bold: piece.bold,
+	}));
+}
+
+/** Breaks a single word that exceeds the available column width into line-sized chunks. */
+function splitLongWord(word: string, width: number): string[] {
+	if (word.length <= width) return [word];
+	const chunks: string[] = [];
+	for (let index = 0; index < word.length; index += width) {
+		chunks.push(word.slice(index, index + width));
+	}
+	return chunks;
+}
+
+/**
+ * Computes the thumb height and top row for a vertical scrollbar.
+ * @param totalLines Total wrapped transcript lines.
+ * @param viewportHeight Visible row count.
+ * @param scrollOffset Lines scrolled up from the bottom (`0` is at the bottom).
+ * @returns Thumb start row and height, or `undefined` when all content fits.
+ */
+export function computeScrollbar(
+	totalLines: number,
+	viewportHeight: number,
+	scrollOffset: number,
+): {top: number; height: number} | undefined {
+	if (totalLines <= viewportHeight || viewportHeight <= 0) return undefined;
+	const maxScroll = totalLines - viewportHeight;
+	const clampedOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
+	const height = Math.max(1, Math.min(viewportHeight, Math.round((viewportHeight / totalLines) * viewportHeight)));
+	const maxTop = viewportHeight - height;
+	const scrollTop = maxScroll - clampedOffset;
+	const top = maxScroll === 0 ? 0 : Math.round((scrollTop / maxScroll) * maxTop);
+	return {top, height};
+}
+
+/** Builds the divider rule with an optional scroll hint when the transcript overflows. */
+export function buildDivider(columns: number, maxScroll: number, scrollOffset: number): string {
+	const width = Math.max(0, columns - 2);
+	if (width === 0) return '';
+	let label = '';
+	if (maxScroll > 0 && scrollOffset > 0) {
+		label = ` ↓ ${scrollOffset} more below · End for latest `;
+	} else if (maxScroll > 0) {
+		label = ' ↑/↓ scroll ';
+	}
+	if (!label || label.length + 2 >= width) {
+		return '─'.repeat(width);
+	}
+	const left = width - label.length - 2;
+	return `${'─'.repeat(left)}${label}──`;
 }
 
 /** Returns the ordered field labels for the selected prompt sequence. */
 function promptLabels(session: PromptSession): string[] {
+	if (session.kind === 'confirm-complete') return ['y or n'];
 	return session.kind === 'create' ? CREATE_PROMPTS : EDIT_PROMPTS;
 }
 
@@ -371,23 +546,54 @@ function parsePromptLists(
 	return success({apps: apps.value, webUrls: webUrls.value, files: files.value});
 }
 
-/** Builds the TUI help text with one explanation for every supported slash command. */
-function helpText(): string {
-	const commands: Array<[string, string]> = [
-		['/list', 'List the exact normalized workflow names.'],
-		['/show [name]', 'Show workflow details, or all workflows when no name is given.'],
-		['/create', 'Create a workflow with five prompts. Invalid values are rejected immediately; optional lists can be left empty.'],
-		['/edit <name>', 'Edit time and item lists through prompts. The workflow name stays fixed.'],
-		['/delete <name>', 'Delete the workflow JSON file with this name.'],
-		['/run <name>', 'Open its apps, URLs, and files, then start its timer.'],
-		['/mute', 'Suppress timer alerts at five minutes and one minute remaining.'],
-		['/unmute', 'Turn timer alerts back on.'],
-		['/add <minutes>', 'Add whole minutes to the active workflow timer.'],
-		['/stop', 'Stop the active workflow and timer.'],
-		['/cancel', 'Cancel an in-progress create or edit prompt.'],
-		['/quit', 'Exit Timebox. Ctrl+C also exits.'],
+/** Formats workflows grouped by whether they have been run today. */
+export function formatStatus(workflows: Workflow[]): string {
+	const runToday = workflows.filter(workflow => workflow.is_run).map(workflow => `- ${workflow.name}`);
+	const notRun = workflows.filter(workflow => !workflow.is_run).map(workflow => `- ${workflow.name}`);
+	return [
+		'Run today:',
+		...(runToday.length ? runToday : ['(none)']),
+		'',
+		'Not run yet:',
+		...(notRun.length ? notRun : ['(none)']),
+	].join('\n');
+}
+
+/** Builds the TUI help text for every supported slash command. */
+export function helpText(): string {
+	const formatGroup = (entries: Array<[string, string]>) => entries.map(([command, description]) => `${command}: ${description}`);
+	const workflowCommands: Array<[string, string]> = [
+		['/list', 'See all your saved workflows.'],
+		['/status', 'See which workflows have been run today.'],
+		['/show <name>', 'View a workflow, or leave out the name to see them all.'],
+		['/create', 'Set up a new workflow step by step.'],
+		['/edit <name>', "Update a workflow's time, apps, links, or files."],
+		['/delete <name>', 'Remove a workflow.'],
+		['/run <name>', 'Open everything in a workflow and start its timer.'],
 	];
-	return ['Commands:', ...commands.map(([command, description]) => `${command}  —  ${description}`), '', 'Plain text is sent to the agent.'].join('\n');
+	const activeWorkflowCommands: Array<[string, string]> = [
+		['/add <minutes>', 'Add extra minutes to the running timer.'],
+		['/mute', 'Silence the 5-minute and 1-minute reminders.'],
+		['/unmute', 'Turn reminders back on.'],
+		['/stop', 'Stop the current workflow.'],
+	];
+	const otherCommands: Array<[string, string]> = [
+		['/cancel', 'Cancel while creating or editing a workflow.'],
+		['/quit', 'Close Timebox (Ctrl+C works too).'],
+	];
+	return [
+		'Workflows:',
+		...formatGroup(workflowCommands),
+		'',
+		'While a workflow is running:',
+		...formatGroup(activeWorkflowCommands),
+		'',
+		'Other:',
+		...formatGroup(otherCommands),
+		'',
+		'You can scroll with the arrow keys, Page Up/Down, or your mouse wheel.',
+		'Anything without a / is sent to the agent.',
+	].join('\n');
 }
 
 /**
@@ -400,10 +606,11 @@ function quoteIfNeeded(value: string): string {
 }
 
 /**
- * Formats remaining timer seconds as a zero-padded `MM:SS` display.
+ * Formats remaining timer seconds rounded up to whole minutes.
  * @param seconds Non-negative remaining seconds.
- * @returns Timer display string.
+ * @returns Timer display string such as `29 minutes` or `1 minute`.
  */
-function formatTime(seconds: number): string {
-	return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+export function formatMinutes(seconds: number): string {
+	const minutes = Math.max(0, Math.ceil(seconds / 60));
+	return `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }

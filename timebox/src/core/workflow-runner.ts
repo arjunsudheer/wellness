@@ -1,8 +1,6 @@
 import {execFile, spawn} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import {createInterface} from 'node:readline';
-import type {Readable, Writable} from 'node:stream';
 import {failure, success, type Result} from './result.js';
 import type {Workflow, WorkflowAction} from './workflow.js';
 
@@ -282,103 +280,5 @@ export class SystemActionExecutor {
 				resolve(success(undefined));
 			});
 		});
-	}
-}
-
-export class SystemStepTimer {
-	private readonly input: Readable;
-	private readonly output: Writable;
-	private readonly tickMilliseconds: number;
-	private readonly interactive: boolean;
-	private clock?: WorkflowClock;
-
-	/**
-	 * Creates a CLI timer adapter.
-	 * @param input Stream used for timer commands.
-	 * @param output Stream used for status and timer messages.
-	 * @param tickMilliseconds Countdown polling interval.
-	 * @param interactive Whether to accept terminal controls; defaults to whether input is a TTY.
-	 */
-	constructor(
-		input: Readable = process.stdin,
-		output: Writable = process.stdout,
-		tickMilliseconds = 1000,
-		interactive?: boolean,
-	) {
-		this.input = input;
-		this.output = output;
-		this.tickMilliseconds = tickMilliseconds;
-		this.interactive = interactive ?? (this.input as Readable & {isTTY?: boolean}).isTTY === true;
-	}
-
-	/**
-	 * Runs the shared clock and accepts timer commands when interactive.
-	 * @param workflow Workflow duration and name used by the countdown.
-	 * @returns Success when time expires, or a failure message if the user stops or input closes.
-	 */
-	async wait(workflow: Workflow): Promise<Result<void>> {
-		this.clock = new WorkflowClock(message => this.output.write(`${message}\n`), this.tickMilliseconds);
-		this.output.write(`Timer started for ${workflow.duration_minutes} minutes.\n`);
-		if (!this.interactive) {
-			const result = await this.clock.wait(workflow);
-			this.output.write(`Timer finished for ${workflow.name}.\n`);
-			return result;
-		}
-
-		const terminal = createInterface({input: this.input, output: this.output, terminal: false});
-		this.output.write('Commands: mute, unmute, add <minutes>, show, quit\n');
-		const waiting = this.clock.wait(workflow);
-		let timerFinished = false;
-		terminal.on('close', () => {
-			if (!timerFinished) this.clock?.stop();
-		});
-		terminal.on('line', line => {
-			const [command, value] = line.trim().toLowerCase().split(/\s+/, 2);
-			switch (command) {
-				case 'mute':
-					this.clock?.mute();
-					this.output.write('Timer announcements muted.\n');
-					break;
-				case 'unmute':
-					this.clock?.unmute();
-					this.output.write('Timer announcements unmuted.\n');
-					break;
-				case 'add': {
-					const added = this.clock?.addTime(Number(value));
-					this.output.write(added?.ok ? `Added ${value} minutes.\n` : `${added?.message ?? 'No workflow is running.'}\n`);
-					break;
-				}
-				case 'show':
-					this.output.write(`${this.formatRemaining(this.clock?.getSnapshot().remainingSeconds ?? 0)} left for ${workflow.name}.\n`);
-					break;
-				case 'quit': {
-					const stopped = this.clock?.stop();
-					if (!stopped?.ok) this.output.write(`${stopped?.message ?? 'No workflow is running.'}\n`);
-					break;
-				}
-				case '':
-				case undefined:
-					break;
-				default:
-					this.output.write('Use mute, unmute, add <minutes>, show, or quit.\n');
-			}
-		});
-		const result = await waiting;
-		timerFinished = true;
-		terminal.close();
-		if (!result.ok && result.message === 'Workflow stopped by user.') return result;
-		this.output.write(`Timer finished for ${workflow.name}.\n`);
-		return result;
-	}
-
-	/**
-	 * Formats the current remaining time for the `show` command.
-	 * @param seconds Remaining seconds.
-	 * @returns A string in `Xm Ys` form.
-	 */
-	private formatRemaining(seconds: number): string {
-		const minutes = Math.floor(seconds / 60);
-		const remainingSeconds = seconds % 60;
-		return `${minutes}m ${remainingSeconds}s`;
 	}
 }

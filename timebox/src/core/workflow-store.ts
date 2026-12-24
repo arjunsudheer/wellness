@@ -87,6 +87,7 @@ export class WorkflowStore {
 			apps: input.value.apps,
 			web_urls: input.value.webUrls,
 			files: input.value.files,
+			is_run: false,
 		};
 		const file = this.validateWorkflowPath(workflow.name);
 		if (!file.ok) return file;
@@ -118,14 +119,66 @@ export class WorkflowStore {
 			apps: input.value.apps,
 			web_urls: input.value.webUrls,
 			files: input.value.files,
+			is_run: current.value.is_run,
 		};
 		const file = this.validateWorkflowPath(name);
 		if (!file.ok) return file;
-		const temporaryFile = `${file.value}.${randomUUID()}.tmp`;
+		return this.writeWorkflow(file.value, updated);
+	}
+
+	/**
+	 * Marks a workflow as run or not run for the current day.
+	 * @param name Exact normalized workflow name.
+	 * @param isRun New completion flag value.
+	 * @returns The updated workflow, or a lookup, validation, or filesystem message.
+	 */
+	async setRunStatus(name: string, isRun: boolean): Promise<Result<Workflow>> {
+		const current = await this.read(name);
+		if (!current.ok) return current;
+		const file = this.validateWorkflowPath(name);
+		if (!file.ok) return file;
+		if (current.value.is_run === isRun) return current;
+		return this.writeWorkflow(file.value, {...current.value, is_run: isRun});
+	}
+
+	/**
+	 * Resets `is_run` to `false` for every workflow that is currently marked run.
+	 * @returns The number of workflows reset, or the first error encountered.
+	 */
+	async resetAllRunStatus(): Promise<Result<number>> {
+		const listed = await this.listNames();
+		if (!listed.ok) return listed;
+		let resetCount = 0;
+		let firstError: string | undefined;
+		for (const name of listed.value) {
+			const current = await this.read(name);
+			if (!current.ok) {
+				firstError ??= current.message;
+				continue;
+			}
+			if (!current.value.is_run) continue;
+			const file = this.validateWorkflowPath(name);
+			if (!file.ok) {
+				firstError ??= file.message;
+				continue;
+			}
+			const updated = await this.writeWorkflow(file.value, {...current.value, is_run: false});
+			if (!updated.ok) {
+				firstError ??= updated.message;
+			} else {
+				resetCount++;
+			}
+		}
+		return firstError ? failure(firstError) : success(resetCount);
+	}
+
+	/** Atomically replaces a workflow JSON file via a temporary sibling file. */
+	private async writeWorkflow(filePath: string, workflow: Workflow): Promise<Result<Workflow>> {
+		const temporaryFile = `${filePath}.${randomUUID()}.tmp`;
 		try {
-			await writeFile(temporaryFile, `${JSON.stringify(updated, null, 2)}\n`, {flag: 'wx'});
-			await rename(temporaryFile, file.value);
-			return success(updated);
+			await writeFile(temporaryFile, `${JSON.stringify(workflow, null, 2)}\n`, {flag: 'wx'});
+			await rename(temporaryFile, filePath);
+			return success(workflow);
 		} catch (error) {
 			await rm(temporaryFile, {force: true});
 			return failure(errorMessage(error));

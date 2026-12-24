@@ -1,7 +1,6 @@
 export {
 	runWorkflow,
 	SystemActionExecutor,
-	SystemStepTimer,
 	WorkflowClock,
 } from './workflow-runner.js';
 export type {TimerSnapshot} from './workflow-runner.js';
