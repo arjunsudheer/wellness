@@ -34,6 +34,8 @@ Creating asks for five values: workflow name, time in minutes, apps, web URLs, a
 
 Web URLs and files open using their default applications. App entries name the applications to launch.
 
+On WSL, Timebox automatically launches apps, web URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux file paths with `wslpath -w`. App entries on WSL should be executable names available on Windows `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
+
 The core modules expose workflow storage, validation, and execution for the CLI, Ink UI, and future agent tools. Both interfaces use the same core operations directly.
 
 The TUI supports `/list`, `/show [name]`, `/create`, `/edit <name>`, `/delete <name>`, and `/run <name>`. Create and edit validate each prompt answer before moving to the next prompt. `/show` without a name displays every workflow; with a name it displays that workflow only. `/list` prints normalized workflow names, which are the exact names accepted by edit, delete, run, and show.

@@ -303,7 +303,7 @@ export default function App() {
 	return (
 		<Box flexDirection="column" width={size.columns} height={size.rows}>
 			<Box flexDirection="column" flexGrow={1} paddingX={1} overflow="hidden">
-				{visibleLines.map(line => <Text key={line.key} color={line.role === 'you' ? 'cyan' : undefined}>{line.first && <Text bold>{line.role === 'you' ? 'you › ' : 'timebox › '}</Text>}{line.text}</Text>)}
+				{visibleLines.map(line => <Text key={line.key} {...(line.role === 'you' ? {color: 'cyan'} : {})}>{line.first && <Text bold>{line.role === 'you' ? 'you › ' : 'timebox › '}</Text>}{line.text}</Text>)}
 			</Box>
 			<Box paddingX={1} height={1} overflow="hidden"><Text color="gray">{'─'.repeat(size.columns - 2)}</Text></Box>
 			<Box paddingX={1} justifyContent="space-between">
@@ -312,7 +312,7 @@ export default function App() {
 				<Text>ALERTS <Text color={timerSnapshot.muted ? 'red' : 'green'}>{timerSnapshot.muted ? 'muted' : 'on'}</Text></Text>
 			</Box>
 			<Box borderStyle="round" borderColor="gray" paddingX={1} height={3}>
-				<Text color="green" bold>› </Text><Text color={input ? undefined : 'gray'} wrap="truncate">{input || (prompt ? `Answer: ${promptLabels(prompt)[prompt.index]}` : 'Message or /command')}</Text><Text color="gray">▌</Text>
+				<Text color="green" bold>› </Text><Text {...(input ? {} : {color: 'gray'})} wrap="truncate">{input || (prompt ? `Answer: ${promptLabels(prompt)[prompt.index]}` : 'Message or /command')}</Text><Text color="gray">▌</Text>
 			</Box>
 		</Box>
 	);

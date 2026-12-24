@@ -20,8 +20,12 @@ import {
 
 /** Stores current-schema workflows as JSON files named after their normalized names. */
 export class WorkflowStore {
+	private readonly directory: string;
+
 	/** @param directory Directory where normalized workflow-name JSON files are stored. */
-	constructor(private readonly directory: string) {}
+	constructor(directory: string) {
+		this.directory = directory;
+	}
 
 	/** @returns Sorted names of `.json` files without loading their contents. */
 	async listNames(): Promise<Result<string[]>> {

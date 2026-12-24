@@ -1,4 +1,6 @@
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import {createInterface} from 'node:readline';
 import type {Readable, Writable} from 'node:stream';
 import {failure, success, type Result} from './result.js';
@@ -40,9 +42,12 @@ export class WorkflowClock {
 	private activeWorkflow = '';
 	private endTime = 0;
 	private muted = false;
-	private interval?: ReturnType<typeof setInterval>;
-	private finish?: (result: Result<void>) => void;
+	private interval?: ReturnType<typeof setInterval> | undefined;
+	private finish?: ((result: Result<void>) => void) | undefined;
 	private lastRemainingSeconds = 0;
+	private readonly onAnnouncement: (message: string) => void;
+	private readonly tickMilliseconds: number;
+	private readonly now: () => number;
 
 	/**
 	 * Creates a countdown clock.
@@ -51,10 +56,14 @@ export class WorkflowClock {
 	 * @param now Clock source, injectable to test countdown behavior without waiting real minutes.
 	 */
 	constructor(
-		private readonly onAnnouncement: (message: string) => void = () => {},
-		private readonly tickMilliseconds = 1000,
-		private readonly now: () => number = Date.now,
-	) {}
+		onAnnouncement: (message: string) => void = () => {},
+		tickMilliseconds = 1000,
+		now: () => number = Date.now,
+	) {
+		this.onAnnouncement = onAnnouncement;
+		this.tickMilliseconds = tickMilliseconds;
+		this.now = now;
+	}
 
 	/** @returns Current workflow name, remaining seconds, mute state, and running state. */
 	getSnapshot(): TimerSnapshot {
@@ -145,9 +154,66 @@ export class WorkflowClock {
 	}
 }
 
+const WINDOWS_PATH_PATTERN = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+
+/**
+ * Detects whether the current process is running inside Windows Subsystem for Linux.
+ * @param env Environment variables to inspect.
+ * @param release Kernel release string to inspect when WSL env vars are absent.
+ * @returns `true` when WSL indicators are present.
+ */
+export function isWslEnvironment(
+	env: NodeJS.ProcessEnv = process.env,
+	release: string = os.release(),
+): boolean {
+	return Boolean(env['WSL_DISTRO_NAME'] || env['WSL_INTEROP']) || /microsoft|wsl/i.test(release);
+}
+
+/** Quotes a string as a literal PowerShell single-quoted argument. */
+function quotePowerShellArg(value: string): string {
+	return `'${value.replaceAll("'", "''")}'`;
+}
+
+/** Converts a WSL/Linux file path to a Windows path using `wslpath -w`. */
+function convertToWindowsPath(filePath: string): Promise<Result<string>> {
+	const expanded = filePath.startsWith('~/')
+		? path.join(os.homedir(), filePath.slice(2))
+		: filePath;
+	const resolved = path.resolve(expanded);
+	return new Promise(resolve => {
+		execFile('wslpath', ['-w', resolved], (error, stdout, stderr) => {
+			if (error) {
+				const detail = stderr.trim() || error.message;
+				resolve(failure(`Could not convert WSL path '${filePath}': ${detail}`));
+				return;
+			}
+			const converted = stdout.trim();
+			resolve(converted
+				? success(converted)
+				: failure(`Could not convert WSL path '${filePath}': wslpath returned an empty path.`));
+		});
+	});
+}
+
 export class SystemActionExecutor {
-	/** @param platform Platform used when mapping open actions to operating-system commands. */
-	constructor(private readonly platform: NodeJS.Platform = process.platform) {}
+	private readonly platform: NodeJS.Platform;
+	private readonly wsl: boolean;
+	private readonly wslPathConverter: (filePath: string) => Promise<Result<string>>;
+
+	/**
+	 * @param platform Platform used when mapping open actions to OS commands. Omit to auto-detect platform and WSL.
+	 * @param wsl Override WSL detection; defaults to auto-detect only when `platform` is omitted.
+	 * @param wslPathConverter Converts WSL paths to Windows paths before launching files.
+	 */
+	constructor(
+		platform?: NodeJS.Platform,
+		wsl?: boolean,
+		wslPathConverter: (filePath: string) => Promise<Result<string>> = convertToWindowsPath,
+	) {
+		this.platform = platform ?? process.platform;
+		this.wsl = this.platform === 'linux' && (wsl ?? (platform === undefined && isWslEnvironment()));
+		this.wslPathConverter = wslPathConverter;
+	}
 
 	/**
 	 * Launches the application, URL, or file associated with an action.
@@ -155,7 +221,13 @@ export class SystemActionExecutor {
 	 * @returns Success after the process starts, or a failure message from the operating system.
 	 */
 	async execute(action: WorkflowAction): Promise<Result<void>> {
-		const [command, args] = this.commandForAction(action);
+		let resolvedAction = action;
+		if (this.wsl && action.type === 'open_file' && !WINDOWS_PATH_PATTERN.test(action.path)) {
+			const converted = await this.wslPathConverter(action.path);
+			if (!converted.ok) return converted;
+			resolvedAction = {type: 'open_file', path: converted.value};
+		}
+		const [command, args] = this.commandForAction(resolvedAction);
 		return this.spawnDetached(command, args);
 	}
 
@@ -165,6 +237,18 @@ export class SystemActionExecutor {
 	 * @returns Executable name and its argument list.
 	 */
 	commandForAction(action: WorkflowAction): [string, string[]] {
+		if (this.wsl) {
+			const target = action.type === 'open_app'
+				? action.app
+				: action.type === 'open_url'
+					? action.url
+					: action.path;
+			return [
+				'powershell.exe',
+				['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath ${quotePowerShellArg(target)}`],
+			];
+		}
+
 		if (action.type === 'open_app') {
 			return this.platform === 'darwin'
 				? ['open', ['-a', action.app]]
@@ -183,7 +267,7 @@ export class SystemActionExecutor {
 	 * @param args Arguments passed to that executable.
 	 * @returns Success when spawned, or a failure message when launch fails.
 	 */
-	private spawnDetached(command: string, args: string[]): Promise<Result<void>> {
+	protected spawnDetached(command: string, args: string[]): Promise<Result<void>> {
 		return new Promise(resolve => {
 			let child;
 			try {
@@ -202,6 +286,9 @@ export class SystemActionExecutor {
 }
 
 export class SystemStepTimer {
+	private readonly input: Readable;
+	private readonly output: Writable;
+	private readonly tickMilliseconds: number;
 	private readonly interactive: boolean;
 	private clock?: WorkflowClock;
 
@@ -213,11 +300,14 @@ export class SystemStepTimer {
 	 * @param interactive Whether to accept terminal controls; defaults to whether input is a TTY.
 	 */
 	constructor(
-		private readonly input: Readable = process.stdin,
-		private readonly output: Writable = process.stdout,
-		private readonly tickMilliseconds = 1000,
+		input: Readable = process.stdin,
+		output: Writable = process.stdout,
+		tickMilliseconds = 1000,
 		interactive?: boolean,
 	) {
+		this.input = input;
+		this.output = output;
+		this.tickMilliseconds = tickMilliseconds;
 		this.interactive = interactive ?? (this.input as Readable & {isTTY?: boolean}).isTTY === true;
 	}
 

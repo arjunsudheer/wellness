@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {runWorkflow, SystemActionExecutor} from '../workflow-runner.js';
+import {isWslEnvironment, runWorkflow, SystemActionExecutor} from '../workflow-runner.js';
 import {failure, success} from '../result.js';
 import {workflow} from './helpers.js';
 
@@ -35,6 +35,71 @@ test('system action executor maps actions to the current platform commands', () 
 	assert.deepEqual(new SystemActionExecutor('darwin').commandForAction({type: 'open_app', app: 'Notes'}), ['open', ['-a', 'Notes']]);
 	assert.deepEqual(new SystemActionExecutor('win32').commandForAction({type: 'open_url', url: 'https://example.com'}), ['explorer.exe', ['https://example.com']]);
 	assert.deepEqual(new SystemActionExecutor('linux').commandForAction({type: 'open_file', path: '/tmp/notes.md'}), ['xdg-open', ['/tmp/notes.md']]);
+});
+
+test('isWslEnvironment detects WSL from env vars or kernel release', () => {
+	assert.equal(isWslEnvironment({WSL_DISTRO_NAME: 'Ubuntu'}, '6.8.0-generic'), true);
+	assert.equal(isWslEnvironment({WSL_INTEROP: '/run/WSL/1_interop'}, '6.8.0-generic'), true);
+	assert.equal(isWslEnvironment({}, '5.15.0-microsoft-standard-WSL2'), true);
+	assert.equal(isWslEnvironment({}, '4.4.0-Microsoft'), true);
+	assert.equal(isWslEnvironment({}, '6.8.0-generic'), false);
+});
+
+test('system action executor maps WSL actions to PowerShell Start-Process with single-quote escaping', () => {
+	const wslExecutor = new SystemActionExecutor('linux', true);
+	assert.deepEqual(
+		wslExecutor.commandForAction({type: 'open_app', app: "C:\\Program Files\\Bob's App\\app.exe"}),
+		['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process -FilePath 'C:\\Program Files\\Bob''s App\\app.exe'"]],
+	);
+	assert.deepEqual(
+		wslExecutor.commandForAction({type: 'open_url', url: "https://example.com/?a=1&b=2%20test&q='hi'"}),
+		['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process -FilePath 'https://example.com/?a=1&b=2%20test&q=''hi'''"]],
+	);
+	assert.deepEqual(
+		wslExecutor.commandForAction({type: 'open_file', path: '\\\\wsl.localhost\\Ubuntu\\tmp\\notes.md'}),
+		['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process -FilePath '\\\\wsl.localhost\\Ubuntu\\tmp\\notes.md'"]],
+	);
+});
+
+test('system action executor converts WSL file paths and skips already-Windows paths', async () => {
+	const convertedPaths: string[] = [];
+	const launched: Array<[string, string[]]> = [];
+	class RecordingWslExecutor extends SystemActionExecutor {
+		protected override async spawnDetached(command: string, args: string[]) {
+			launched.push([command, args]);
+			return success(undefined);
+		}
+	}
+
+	const executor = new RecordingWslExecutor('linux', true, async filePath => {
+		convertedPaths.push(filePath);
+		return success('\\\\wsl.localhost\\Ubuntu\\tmp\\notes.md');
+	});
+
+	assert.deepEqual(await executor.execute({type: 'open_file', path: '/tmp/notes.md'}), success(undefined));
+	assert.deepEqual(await executor.execute({type: 'open_file', path: 'C:\\Users\\me\\notes.md'}), success(undefined));
+	assert.deepEqual(await executor.execute({type: 'open_file', path: '\\\\server\\share\\notes.md'}), success(undefined));
+
+	assert.deepEqual(convertedPaths, ['/tmp/notes.md']);
+	assert.deepEqual(launched, [
+		['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process -FilePath '\\\\wsl.localhost\\Ubuntu\\tmp\\notes.md'"]],
+		['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process -FilePath 'C:\\Users\\me\\notes.md'"]],
+		['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process -FilePath '\\\\server\\share\\notes.md'"]],
+	]);
+});
+
+test('system action executor returns WSL path conversion errors without spawning', async () => {
+	let spawned = false;
+	class RecordingWslExecutor extends SystemActionExecutor {
+		protected override async spawnDetached() {
+			spawned = true;
+			return success(undefined);
+		}
+	}
+
+	const executor = new RecordingWslExecutor('linux', true, async () => failure('Could not convert WSL path.'));
+	assert.deepEqual(await executor.execute({type: 'open_file', path: '/tmp/missing.md'}), failure('Could not convert WSL path.'));
+	assert.equal(spawned, false);
 });
 
 test('run stops at the first action error and does not start the timer', async () => {

@@ -27,6 +27,7 @@
 	},
 	"devDependencies": {
 		"@sindresorhus/tsconfig": "^9.0.0",
+		"@types/node": "^26.6.12",
 		"@types/react": "^19.3.4",
 		"@vdemedes/prettier-config": "^2.0.1",
 		"eslint": "^10.17.0",
