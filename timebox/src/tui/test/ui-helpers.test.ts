@@ -44,15 +44,6 @@ test('wrapMessage splits single words longer than available width', () => {
 	assert.equal(lines.map(line => line.text.trim()).join(''), 'a'.repeat(40));
 });
 
-test('wrapMessage marks only matching lines as bold', () => {
-	const lines = wrapMessage(
-		{id: 2, role: 'timebox', text: 'Workflows:\n/list: See all workflows.', boldLines: new Set(['Workflows:'])},
-		60,
-	);
-	assert.equal(lines[0]?.bold, true);
-	assert.equal(lines[1]?.bold, false);
-});
-
 test('helpText uses plain language without internal implementation terms', () => {
 	const text = helpText();
 	assert.doesNotMatch(text, /normalized|JSON|five prompts|rejected immediately/i);

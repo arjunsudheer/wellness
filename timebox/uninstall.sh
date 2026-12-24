@@ -30,7 +30,7 @@ fi
 if command -v npm >/dev/null 2>&1; then
 	npm uninstall --global --prefix "$local_prefix" timebox 2>/dev/null || true
 fi
-rm -f "$local_bin/timebox" "$local_bin/timebox-tui"
+rm -f "$local_bin/timebox"
 
 for startup_file in "$HOME/.bashrc" "$HOME/.zshrc"; do
 	if [[ -f "$startup_file" ]] && grep -Fq '# >>> timebox installer >>>' "$startup_file"; then

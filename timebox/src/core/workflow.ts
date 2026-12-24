@@ -127,8 +127,7 @@ export function validateWorkflow(value: unknown): Result<Workflow> {
 	if (input.value.name !== value['name']) {
 		return failure('Stored workflow name must already be normalized.');
 	}
-	const isRun = value['is_run'] === undefined ? false : value['is_run'];
-	if (typeof isRun !== 'boolean') {
+	if (typeof value['is_run'] !== 'boolean') {
 		return failure('Workflow is_run must be a boolean.');
 	}
 	return success({
@@ -138,7 +137,7 @@ export function validateWorkflow(value: unknown): Result<Workflow> {
 		apps: input.value.apps,
 		web_urls: input.value.webUrls,
 		files: input.value.files,
-		is_run: isRun,
+		is_run: value['is_run'],
 	});
 }
 

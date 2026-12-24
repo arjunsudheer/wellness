@@ -33,26 +33,18 @@ printf 'Installing Timebox from %s...\n' "$script_dir"
 cd "$script_dir"
 npm ci
 npm run build
-rm -f "$local_bin/timebox-tui"
 npm install --global --prefix "$local_prefix" "$script_dir"
 
 mkdir -p "$local_bin"
 touch "$startup_file"
-if grep -Fq '# >>> timebox installer >>>' "$startup_file"; then
-	tmp_file="$(mktemp)"
-	awk '
-		/# >>> timebox installer >>>/ {skip = 1; next}
-		/# <<< timebox installer <<</ {skip = 0; next}
-		!skip {print}
-	' "$startup_file" > "$tmp_file"
-	mv "$tmp_file" "$startup_file"
-fi
-cat >> "$startup_file" <<'EOF'
+if ! grep -Fq '# >>> timebox installer >>>' "$startup_file"; then
+	cat >> "$startup_file" <<'EOF'
 
 # >>> timebox installer >>>
 export PATH="$HOME/.local/bin:$PATH"
 # <<< timebox installer <<<
 EOF
+fi
 
 node_bin="$(command -v node)"
 reset_script="$script_dir/dist/core/reset-status.js"

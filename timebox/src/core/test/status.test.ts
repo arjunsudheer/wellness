@@ -22,18 +22,18 @@ test('new workflows default is_run to false and preserve it across edits', async
 	});
 });
 
-test('existing workflow JSON without is_run defaults to false and rejects non-booleans', async () => {
+test('workflow JSON requires a boolean is_run field', async () => {
 	await withTempDirectory(async directory => {
 		const store = new WorkflowStore(directory);
-		await writeFile(path.join(directory, 'legacy.json'), JSON.stringify({
+		await writeFile(path.join(directory, 'missing.json'), JSON.stringify({
 			schema_version: 1,
-			name: 'legacy',
+			name: 'missing',
 			duration_minutes: 15,
 			apps: [],
 			web_urls: [],
 			files: [],
 		}));
-		assert.equal(expectValue(await store.read('legacy')).is_run, false);
+		assert.equal((await store.read('missing')).ok, false);
 
 		await writeFile(path.join(directory, 'invalid.json'), JSON.stringify({
 			schema_version: 1,
