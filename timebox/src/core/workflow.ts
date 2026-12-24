@@ -1,6 +1,7 @@
+import {failure, success, type Result} from './result.js';
+
 export type Workflow = {
 	schema_version: 1;
-	id: string;
 	name: string;
 	duration_minutes: number;
 	apps: string[];
@@ -16,59 +17,104 @@ export type WorkflowInput = {
 	files: string[];
 };
 
+export type WorkflowUpdateInput = Omit<WorkflowInput, 'name'>;
+
 export type WorkflowAction =
 	| {type: 'open_app'; app: string}
 	| {type: 'open_url'; url: string}
 	| {type: 'open_file'; path: string};
 
-export function validateWorkflowInput(value: unknown): WorkflowInput {
-	if (!isRecord(value)) {
-		throw new TypeError('Workflow input must be an object.');
+/**
+ * Converts a workflow name to its canonical lowercase, hyphenated form.
+ * @param name User-entered workflow name.
+ * @returns Canonical name or a message when its characters or hyphen placement are invalid.
+ */
+export function normalize(name: string): Result<string> {
+	const normalized = name.trim().toLowerCase().replace(/\s+/g, '-');
+	if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(normalized)) {
+		return failure(
+			'Workflow name must use lowercase letters, numbers, and single hyphens between words.',
+		);
 	}
-	assertAllowedKeys(
+
+	return success(normalized);
+}
+
+/**
+ * Validates user-provided fields for a new workflow.
+ * @param value Untrusted value supplied by a prompt or tool call.
+ * @returns Normalized workflow input, or a message for the first invalid field.
+ */
+export function validateWorkflowInput(value: unknown): Result<WorkflowInput> {
+	if (!isRecord(value)) return failure('Workflow input must be an object.');
+	const keysResult = validateAllowedKeys(
 		value,
 		['name', 'durationMinutes', 'apps', 'webUrls', 'files'],
 		'workflow input',
 	);
+	if (!keysResult.ok) return keysResult;
 
-	const durationMinutes = value['durationMinutes'];
-	if (
-		typeof durationMinutes !== 'number' ||
-		!Number.isInteger(durationMinutes) ||
-		durationMinutes <= 0
-	) {
-		throw new TypeError(
-			'Workflow time must be a positive whole number of minutes.',
-		);
-	}
+	const rawName = requiredString(value['name'], 'workflow name');
+	if (!rawName.ok) return rawName;
+	const name = normalize(rawName.value);
+	if (!name.ok) return name;
+	const duration = validateDuration(value['durationMinutes']);
+	if (!duration.ok) return duration;
+	const apps = validateStringList(value['apps'], 'apps');
+	if (!apps.ok) return apps;
+	const webUrls = validateStringList(value['webUrls'], 'web URLs');
+	if (!webUrls.ok) return webUrls;
+	const files = validateStringList(value['files'], 'files');
+	if (!files.ok) return files;
 
-	return {
-		name: requiredString(value['name'], 'workflow name'),
-		durationMinutes,
-		apps: stringList(value['apps'], 'apps'),
-		webUrls: stringList(value['webUrls'], 'web URLs'),
-		files: stringList(value['files'], 'files'),
-	};
+	return success({
+		name: name.value,
+		durationMinutes: duration.value,
+		apps: apps.value,
+		webUrls: webUrls.value,
+		files: files.value,
+	});
 }
 
-export function validateWorkflow(value: unknown): Workflow {
-	if (!isRecord(value) || value['schema_version'] !== 1) {
-		throw new TypeError('Workflow must use schema_version 1.');
-	}
-	assertAllowedKeys(
+/**
+ * Validates editable fields; workflow names are intentionally excluded.
+ * @param value Untrusted edit fields supplied by a prompt or tool call.
+ * @returns Validated update fields, or a message for the first invalid field.
+ */
+export function validateWorkflowUpdateInput(value: unknown): Result<WorkflowUpdateInput> {
+	if (!isRecord(value)) return failure('Workflow update input must be an object.');
+	const keysResult = validateAllowedKeys(
 		value,
-		[
-			'schema_version',
-			'id',
-			'name',
-			'duration_minutes',
-			'apps',
-			'web_urls',
-			'files',
-		],
+		['durationMinutes', 'apps', 'webUrls', 'files'],
+		'workflow update input',
+	);
+	if (!keysResult.ok) return keysResult;
+	const duration = validateDuration(value['durationMinutes']);
+	if (!duration.ok) return duration;
+	const apps = validateStringList(value['apps'], 'apps');
+	if (!apps.ok) return apps;
+	const webUrls = validateStringList(value['webUrls'], 'web URLs');
+	if (!webUrls.ok) return webUrls;
+	const files = validateStringList(value['files'], 'files');
+	if (!files.ok) return files;
+	return success({durationMinutes: duration.value, apps: apps.value, webUrls: webUrls.value, files: files.value});
+}
+
+/**
+ * Validates one persisted current-schema workflow object.
+ * @param value Parsed JSON value read from disk.
+ * @returns Validated workflow, or a message describing its schema error.
+ */
+export function validateWorkflow(value: unknown): Result<Workflow> {
+	if (!isRecord(value) || value['schema_version'] !== 1) {
+		return failure('Workflow must use schema_version 1.');
+	}
+	const keysResult = validateAllowedKeys(
+		value,
+		['schema_version', 'name', 'duration_minutes', 'apps', 'web_urls', 'files'],
 		'workflow',
 	);
-
+	if (!keysResult.ok) return keysResult;
 	const input = validateWorkflowInput({
 		name: value['name'],
 		durationMinutes: value['duration_minutes'],
@@ -76,61 +122,61 @@ export function validateWorkflow(value: unknown): Workflow {
 		webUrls: value['web_urls'],
 		files: value['files'],
 	});
-
-	return {
+	if (!input.ok) return input;
+	if (input.value.name !== value['name']) {
+		return failure('Stored workflow name must already be normalized.');
+	}
+	return success({
 		schema_version: 1,
-		id: requiredString(value['id'], 'workflow id'),
-		name: input.name,
-		duration_minutes: input.durationMinutes,
-		apps: input.apps,
-		web_urls: input.webUrls,
-		files: input.files,
-	};
+		name: input.value.name,
+		duration_minutes: input.value.durationMinutes,
+		apps: input.value.apps,
+		web_urls: input.value.webUrls,
+		files: input.value.files,
+	});
 }
 
-export function createId(name: string): string {
-	const id = name
-		.trim()
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-|-$/g, '');
-	if (!id) {
-		throw new TypeError('Name must contain at least one letter or number.');
+/** Checks that a duration is a positive whole number of minutes. */
+function validateDuration(value: unknown): Result<number> {
+	if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+		return failure('Workflow time must be a positive whole number of minutes.');
 	}
-
-	return id;
+	return success(value);
 }
 
-function stringList(value: unknown, label: string): string[] {
-	if (!Array.isArray(value)) {
-		throw new TypeError(`${label} must be a list of strings.`);
+/** Checks that a value is an array of non-empty strings. */
+function validateStringList(value: unknown, label: string): Result<string[]> {
+	if (!Array.isArray(value)) return failure(`${label} must be a list of strings.`);
+	for (const [index, item] of value.entries()) {
+		if (typeof item !== 'string' || item.trim().length === 0) {
+			return failure(`${label} item ${index + 1} must be a non-empty string.`);
+		}
 	}
-
-	return value.map((item, index) =>
-		requiredString(item, `${label} item ${index + 1}`),
-	);
+	return success(value);
 }
 
-function requiredString(value: unknown, label: string): string {
+/** Checks that a required field contains a non-empty string. */
+function requiredString(value: unknown, label: string): Result<string> {
 	if (typeof value !== 'string' || value.trim().length === 0) {
-		throw new TypeError(`${label} must be a non-empty string.`);
+		return failure(`${label} must be a non-empty string.`);
 	}
-
-	return value;
+	return success(value);
 }
 
+/** Rejects object properties outside a schema's allowed key set. */
+function validateAllowedKeys(
+	value: Record<string, unknown>,
+	allowedKeys: string[],
+	label: string,
+): Result<void> {
+	const allowed = new Set(allowedKeys);
+	const unknown = Object.keys(value).find(key => !allowed.has(key));
+	return unknown
+		? failure(`${label} contains unsupported field '${unknown}'.`)
+		: success(undefined);
+}
+
+/** Narrows a non-null, non-array object to a record. */
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function assertAllowedKeys(
-	value: Record<string, unknown>,
-	required: string[],
-	label: string,
-): void {
-	const allowed = new Set(required);
-	const unknown = Object.keys(value).find(key => !allowed.has(key));
-	if (unknown) {
-		throw new TypeError(`${label} contains unsupported field '${unknown}'.`);
-	}
 }

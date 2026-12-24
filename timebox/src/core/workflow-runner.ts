@@ -1,188 +1,294 @@
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import type {Readable, Writable} from 'node:stream';
+import {failure, success, type Result} from './result.js';
 import type {Workflow, WorkflowAction} from './workflow.js';
 
-export interface ActionExecutor {
-	execute(action: WorkflowAction): Promise<void>;
-}
+export type TimerSnapshot = {
+	workflow: string;
+	remainingSeconds: number;
+	muted: boolean;
+	running: boolean;
+};
 
-export interface StepTimer {
-	wait(workflow: Workflow): Promise<void>;
-}
-
-/** Opens every workflow item in order, then starts its timer. */
+/**
+ * Runs a workflow's open actions in order, then starts its timer.
+ * @param workflow Validated workflow whose apps, URLs, and files should open.
+ * @param executeAction Function that opens one workflow action and reports failure as a result.
+ * @param waitForTimer Function that starts and waits for the workflow timer.
+ * @returns The first action failure, or the result returned by the timer.
+ */
 export async function runWorkflow(
 	workflow: Workflow,
-	actions: ActionExecutor,
-	timer: StepTimer,
-): Promise<void> {
+	executeAction: (action: WorkflowAction) => Promise<Result<void>>,
+	waitForTimer: (workflow: Workflow) => Promise<Result<void>>,
+): Promise<Result<void>> {
 	const workflowActions: WorkflowAction[] = [
 		...workflow.apps.map(app => ({type: 'open_app', app} as const)),
 		...workflow.web_urls.map(url => ({type: 'open_url', url} as const)),
 		...workflow.files.map(path => ({type: 'open_file', path} as const)),
 	];
 	for (const action of workflowActions) {
-		await actions.execute(action);
+		const result = await executeAction(action);
+		if (!result.ok) return result;
 	}
-	await timer.wait(workflow);
+	return waitForTimer(workflow);
 }
 
-export class SystemActionExecutor implements ActionExecutor {
-	async execute(action: WorkflowAction): Promise<void> {
-		const [command, args] = commandForAction(action);
-		await spawnDetached(command, args);
+/** Shared countdown state used by both terminal front ends. */
+export class WorkflowClock {
+	private activeWorkflow = '';
+	private endTime = 0;
+	private muted = false;
+	private interval?: ReturnType<typeof setInterval>;
+	private finish?: (result: Result<void>) => void;
+	private lastRemainingSeconds = 0;
+
+	/**
+	 * Creates a countdown clock.
+	 * @param onAnnouncement Called when an unmuted five-minute or one-minute threshold is crossed.
+	 * @param tickMilliseconds Interval used to check countdown thresholds.
+	 * @param now Clock source, injectable to test countdown behavior without waiting real minutes.
+	 */
+	constructor(
+		private readonly onAnnouncement: (message: string) => void = () => {},
+		private readonly tickMilliseconds = 1000,
+		private readonly now: () => number = Date.now,
+	) {}
+
+	/** @returns Current workflow name, remaining seconds, mute state, and running state. */
+	getSnapshot(): TimerSnapshot {
+		return {
+			workflow: this.activeWorkflow,
+			remainingSeconds: this.activeWorkflow
+				? Math.max(0, Math.ceil((this.endTime - this.now()) / 1000))
+				: 0,
+			muted: this.muted,
+			running: Boolean(this.activeWorkflow),
+		};
+	}
+
+	/**
+	 * Starts counting down the workflow duration.
+	 * @param workflow Workflow whose duration controls the countdown.
+	 * @returns Success at zero, or a failure result when stopped or already running.
+	 */
+	wait(workflow: Workflow): Promise<Result<void>> {
+		if (this.activeWorkflow) return Promise.resolve(failure('A workflow timer is already running.'));
+		this.activeWorkflow = workflow.name;
+		this.endTime = this.now() + workflow.duration_minutes * 60_000;
+		this.lastRemainingSeconds = workflow.duration_minutes * 60;
+		return new Promise(resolve => {
+			this.finish = resolve;
+			this.interval = setInterval(() => this.tick(workflow.name), this.tickMilliseconds);
+		});
+	}
+
+	/** Suppresses the five-minute and one-minute announcements. */
+	mute(): void {
+		this.muted = true;
+	}
+
+	/** Enables timer threshold announcements. */
+	unmute(): void {
+		this.muted = false;
+	}
+
+	/**
+	 * Adds time to an active countdown.
+	 * @param minutes Positive whole number of minutes to add.
+	 * @returns Success when added, or a message if the value or timer state is invalid.
+	 */
+	addTime(minutes: number): Result<void> {
+		if (!this.activeWorkflow) return failure('No workflow timer is running.');
+		if (!Number.isInteger(minutes) || minutes < 1) return failure('Use a positive whole number of minutes.');
+		this.endTime += minutes * 60_000;
+		return success(undefined);
+	}
+
+	/** @returns Success after stopping, or a message when no timer is active. */
+	stop(): Result<void> {
+		if (!this.finish) return failure('No workflow is running.');
+		this.complete(failure('Workflow stopped by user.'));
+		return success(undefined);
+	}
+
+	/** Updates threshold announcements and completes the timer at zero. */
+	private tick(workflowName: string): void {
+		const remainingSeconds = this.getSnapshot().remainingSeconds;
+		if (remainingSeconds <= 0) {
+			this.complete(success(undefined));
+			return;
+		}
+		if (!this.muted) {
+			for (const threshold of [300, 60]) {
+				if (this.lastRemainingSeconds > threshold && remainingSeconds <= threshold) {
+					const minutes = threshold / 60;
+					this.onAnnouncement(`${minutes} minute${minutes === 1 ? '' : 's'} left for ${workflowName}.`);
+				}
+			}
+		}
+		this.lastRemainingSeconds = remainingSeconds;
+	}
+
+	/** Clears active countdown state and resolves the current wait operation. */
+	private complete(result: Result<void>): void {
+		if (!this.finish) return;
+		clearInterval(this.interval);
+		this.interval = undefined;
+		const resolve = this.finish;
+		this.finish = undefined;
+		this.activeWorkflow = '';
+		this.endTime = 0;
+		this.lastRemainingSeconds = 0;
+		resolve(result);
 	}
 }
 
-export class SystemStepTimer implements StepTimer {
+export class SystemActionExecutor {
+	/** @param platform Platform used when mapping open actions to operating-system commands. */
+	constructor(private readonly platform: NodeJS.Platform = process.platform) {}
+
+	/**
+	 * Launches the application, URL, or file associated with an action.
+	 * @param action Open action from the workflow.
+	 * @returns Success after the process starts, or a failure message from the operating system.
+	 */
+	async execute(action: WorkflowAction): Promise<Result<void>> {
+		const [command, args] = this.commandForAction(action);
+		return this.spawnDetached(command, args);
+	}
+
+	/**
+	 * Maps an open action to its platform command without launching it.
+	 * @param action Action to map.
+	 * @returns Executable name and its argument list.
+	 */
+	commandForAction(action: WorkflowAction): [string, string[]] {
+		if (action.type === 'open_app') {
+			return this.platform === 'darwin'
+				? ['open', ['-a', action.app]]
+				: [action.app, []];
+		}
+
+		const target = action.type === 'open_url' ? action.url : action.path;
+		if (this.platform === 'darwin') return ['open', [target]];
+		if (this.platform === 'win32') return ['explorer.exe', [target]];
+		return ['xdg-open', [target]];
+	}
+
+	/**
+	 * Starts a detached operating-system process.
+	 * @param command Executable to start.
+	 * @param args Arguments passed to that executable.
+	 * @returns Success when spawned, or a failure message when launch fails.
+	 */
+	private spawnDetached(command: string, args: string[]): Promise<Result<void>> {
+		return new Promise(resolve => {
+			let child;
+			try {
+				child = spawn(command, args, {stdio: 'ignore', detached: true});
+			} catch (error) {
+				resolve(failure(error instanceof Error ? error.message : String(error)));
+				return;
+			}
+			child.once('error', error => resolve(failure(error.message)));
+			child.once('spawn', () => {
+				child.unref();
+				resolve(success(undefined));
+			});
+		});
+	}
+}
+
+export class SystemStepTimer {
 	private readonly interactive: boolean;
+	private clock?: WorkflowClock;
 
+	/**
+	 * Creates a CLI timer adapter.
+	 * @param input Stream used for timer commands.
+	 * @param output Stream used for status and timer messages.
+	 * @param tickMilliseconds Countdown polling interval.
+	 * @param interactive Whether to accept terminal controls; defaults to whether input is a TTY.
+	 */
 	constructor(
 		private readonly input: Readable = process.stdin,
 		private readonly output: Writable = process.stdout,
 		private readonly tickMilliseconds = 1000,
 		interactive?: boolean,
 	) {
-		this.interactive =
-			interactive ??
-			(this.input as Readable & {isTTY?: boolean}).isTTY === true;
+		this.interactive = interactive ?? (this.input as Readable & {isTTY?: boolean}).isTTY === true;
 	}
 
-	async wait(workflow: Workflow): Promise<void> {
+	/**
+	 * Runs the shared clock and accepts timer commands when interactive.
+	 * @param workflow Workflow duration and name used by the countdown.
+	 * @returns Success when time expires, or a failure message if the user stops or input closes.
+	 */
+	async wait(workflow: Workflow): Promise<Result<void>> {
+		this.clock = new WorkflowClock(message => this.output.write(`${message}\n`), this.tickMilliseconds);
+		this.output.write(`Timer started for ${workflow.duration_minutes} minutes.\n`);
 		if (!this.interactive) {
-			this.write(`Timer started for ${workflow.duration_minutes} minutes.\n`);
-			await new Promise<void>(resolve => {
-				setTimeout(resolve, workflow.duration_minutes * 60_000);
-			});
-			this.write(`Timer finished for ${workflow.name}.\n`);
-			return;
+			const result = await this.clock.wait(workflow);
+			this.output.write(`Timer finished for ${workflow.name}.\n`);
+			return result;
 		}
 
-		let remainingSeconds = workflow.duration_minutes * 60;
-		const terminal = createInterface({
-			input: this.input,
-			output: this.output,
-			terminal: false,
+		const terminal = createInterface({input: this.input, output: this.output, terminal: false});
+		this.output.write('Commands: mute, unmute, add <minutes>, show, quit\n');
+		const waiting = this.clock.wait(workflow);
+		let timerFinished = false;
+		terminal.on('close', () => {
+			if (!timerFinished) this.clock?.stop();
 		});
-		this.write(`Timer started for ${workflow.duration_minutes} minutes.\n`);
-		this.write('Commands: mute, unmute, add <minutes>, show, quit\n');
-		await new Promise<void>((resolve, reject) => {
-			let muted = false;
-			let finished = false;
-			const interval = setInterval(() => {
-				remainingSeconds -= 1;
-				if (!muted && (remainingSeconds === 300 || remainingSeconds === 60)) {
-					const minutes = remainingSeconds / 60;
-					this.write(
-						`${minutes} minute${minutes === 1 ? '' : 's'} left for ${
-							workflow.name
-						}.\n`,
-					);
+		terminal.on('line', line => {
+			const [command, value] = line.trim().toLowerCase().split(/\s+/, 2);
+			switch (command) {
+				case 'mute':
+					this.clock?.mute();
+					this.output.write('Timer announcements muted.\n');
+					break;
+				case 'unmute':
+					this.clock?.unmute();
+					this.output.write('Timer announcements unmuted.\n');
+					break;
+				case 'add': {
+					const added = this.clock?.addTime(Number(value));
+					this.output.write(added?.ok ? `Added ${value} minutes.\n` : `${added?.message ?? 'No workflow is running.'}\n`);
+					break;
 				}
-
-				if (remainingSeconds <= 0) {
-					finished = true;
-					clearInterval(interval);
-					terminal.close();
-					this.write(`Timer finished for ${workflow.name}.\n`);
-					resolve();
+				case 'show':
+					this.output.write(`${this.formatRemaining(this.clock?.getSnapshot().remainingSeconds ?? 0)} left for ${workflow.name}.\n`);
+					break;
+				case 'quit': {
+					const stopped = this.clock?.stop();
+					if (!stopped?.ok) this.output.write(`${stopped?.message ?? 'No workflow is running.'}\n`);
+					break;
 				}
-			}, this.tickMilliseconds);
-
-			terminal.on('line', line => {
-				const [command, value] = line.trim().toLowerCase().split(/\s+/, 2);
-				switch (command) {
-					case 'mute':
-						muted = true;
-						this.write('Timer announcements muted.\n');
-						break;
-					case 'unmute':
-						muted = false;
-						this.write('Timer announcements unmuted.\n');
-						break;
-					case 'add': {
-						const minutes = Number(value);
-						if (!Number.isInteger(minutes) || minutes <= 0) {
-							this.write('Usage: add <positive minutes>\n');
-							break;
-						}
-
-						remainingSeconds += minutes * 60;
-						this.write(`Added ${minutes} minute${minutes === 1 ? '' : 's'}.\n`);
-						break;
-					}
-					case 'show':
-						this.write(
-							`${formatRemaining(remainingSeconds)} left for ${
-								workflow.name
-							}.\n`,
-						);
-						break;
-					case 'quit':
-						finished = true;
-						clearInterval(interval);
-						terminal.close();
-						reject(new Error('Workflow stopped by user.'));
-						break;
-					case '':
-					case undefined:
-						break;
-					default:
-						this.write('Use mute, unmute, add <minutes>, show, or quit.\n');
-				}
-			});
-
-			terminal.on('close', () => {
-				if (!finished) {
-					finished = true;
-					clearInterval(interval);
-					reject(new Error('Timer input closed before the step finished.'));
-				}
-			});
+				case '':
+				case undefined:
+					break;
+				default:
+					this.output.write('Use mute, unmute, add <minutes>, show, or quit.\n');
+			}
 		});
+		const result = await waiting;
+		timerFinished = true;
+		terminal.close();
+		if (!result.ok && result.message === 'Workflow stopped by user.') return result;
+		this.output.write(`Timer finished for ${workflow.name}.\n`);
+		return result;
 	}
 
-	private write(message: string): void {
-		this.output.write(message);
+	/**
+	 * Formats the current remaining time for the `show` command.
+	 * @param seconds Remaining seconds.
+	 * @returns A string in `Xm Ys` form.
+	 */
+	private formatRemaining(seconds: number): string {
+		const minutes = Math.floor(seconds / 60);
+		const remainingSeconds = seconds % 60;
+		return `${minutes}m ${remainingSeconds}s`;
 	}
-}
-
-function formatRemaining(seconds: number): string {
-	const minutes = Math.floor(seconds / 60);
-	const remainingSeconds = seconds % 60;
-	return `${minutes}m ${remainingSeconds}s`;
-}
-
-export function commandForAction(
-	action: WorkflowAction,
-	platform = process.platform,
-): [string, string[]] {
-	if (action.type === 'open_app') {
-		return platform === 'darwin'
-			? ['open', ['-a', action.app]]
-			: [action.app, []];
-	}
-
-	const target = action.type === 'open_url' ? action.url : action.path;
-	if (platform === 'darwin') {
-		return ['open', [target]];
-	}
-
-	if (platform === 'win32') {
-		return ['explorer.exe', [target]];
-	}
-
-	return ['xdg-open', [target]];
-}
-
-function spawnDetached(command: string, args: string[]): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const child = spawn(command, args, {stdio: 'ignore', detached: true});
-		child.once('error', reject);
-		child.once('spawn', () => {
-			child.unref();
-			resolve();
-		});
-	});
 }

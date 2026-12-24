@@ -26,7 +26,7 @@ npm start -- run homework
 npm start -- delete homework
 ```
 
-Creating or editing asks for five values: workflow name, time in minutes, apps, web URLs, and files. Separate list items with spaces. Double-quote file paths that contain spaces, for example:
+Creating asks for five values: workflow name, time in minutes, apps, web URLs, and files. Editing asks for time, apps, web URLs, and files; the workflow name stays fixed. Names are stored in lowercase with spaces replaced by hyphens, and punctuation other than hyphens is rejected. Separate list items with spaces. Double-quote file paths that contain spaces, for example:
 
 ```text
 /tmp/notes.txt "/Users/me/My Files/outline.md"
@@ -34,7 +34,9 @@ Creating or editing asks for five values: workflow name, time in minutes, apps, 
 
 Web URLs and files open using their default applications. App entries name the applications to launch.
 
-The core service exposes complete-workflow operations for the CLI, Ink UI, and future agent tools: create, update, delete, list, read, and run. The CLI collects all five answers before calling the same validated create or update operation.
+The core modules expose workflow storage, validation, and execution for the CLI, Ink UI, and future agent tools. Both interfaces use the same core operations directly.
+
+The TUI supports `/list`, `/show [name]`, `/create`, `/edit <name>`, `/delete <name>`, and `/run <name>`. Create and edit validate each prompt answer before moving to the next prompt. `/show` without a name displays every workflow; with a name it displays that workflow only. `/list` prints normalized workflow names, which are the exact names accepted by edit, delete, run, and show.
 
 Workflows are stored under `~/.timebox/workflows`. Set `TIMEBOX_DATA_DIR` to use another directory.
 
@@ -43,8 +45,7 @@ The persisted JSON shape is versioned:
 ```json
 {
 	"schema_version": 1,
-	"id": "homework",
-	"name": "Homework",
+	"name": "homework",
 	"duration_minutes": 30,
 	"apps": ["Calculator"],
 	"web_urls": ["https://example.com"],
@@ -52,4 +53,4 @@ The persisted JSON shape is versioned:
 }
 ```
 
-The core model, storage, service, CLI, and tests live under `src/core`. `src/tui` contains only the Ink interface.
+The core model, storage, CLI, runner, and tests live under `src/core`. `src/tui` contains the Ink interface and display helpers.

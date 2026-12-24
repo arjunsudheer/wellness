@@ -1,0 +1,17 @@
+import {writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {WorkflowStore} from '../workflow-store.js';
+import {expectValue, withTempDirectory, workflowInput} from './helpers.js';
+
+test('list returns sorted workflow filenames without parsing JSON or showing extensions', async () => {
+	await withTempDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		expectValue(await store.create(workflowInput('Zeta')));
+		expectValue(await store.create(workflowInput('Alpha')));
+		await writeFile(path.join(directory, 'old-format.json'), '{"steps":[]}');
+		await writeFile(path.join(directory, 'ignored.txt'), 'not a workflow');
+		assert.deepEqual(expectValue(await store.listNames()), ['alpha', 'old-format', 'zeta']);
+	});
+});

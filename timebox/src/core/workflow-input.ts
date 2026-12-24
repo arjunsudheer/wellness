@@ -1,5 +1,11 @@
-/** Parses a whitespace-delimited prompt, keeping double-quoted values together. */
-export function parseSpaceDelimitedList(input: string): string[] {
+import {failure, success, type Result} from './result.js';
+
+/**
+ * Parses whitespace-delimited values and keeps double-quoted entries together.
+ * @param input User-entered list, where double quotes group values containing spaces.
+ * @returns Parsed list, or a message for malformed quotes or empty quoted entries.
+ */
+export function parseSpaceDelimitedList(input: string): Result<string[]> {
 	const values: string[] = [];
 	let current = '';
 	let inQuotes = false;
@@ -27,7 +33,7 @@ export function parseSpaceDelimitedList(input: string): string[] {
 		if (/\s/.test(character ?? '') && !inQuotes) {
 			if (hasValue) {
 				if (!current.trim()) {
-					throw new TypeError('List items cannot be empty.');
+					return failure('List items cannot be empty.');
 				}
 				values.push(current);
 				current = '';
@@ -41,16 +47,16 @@ export function parseSpaceDelimitedList(input: string): string[] {
 	}
 
 	if (inQuotes) {
-		throw new TypeError(
+		return failure(
 			'A quoted list item is missing its closing double quote.',
 		);
 	}
 	if (hasValue) {
 		if (!current.trim()) {
-			throw new TypeError('List items cannot be empty.');
+			return failure('List items cannot be empty.');
 		}
 		values.push(current);
 	}
 
-	return values;
+	return success(values);
 }
