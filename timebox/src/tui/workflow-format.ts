@@ -8,6 +8,7 @@ import type {Workflow} from '../core/workflow.js';
 export function formatWorkflow(workflow: Workflow): string {
 	return [
 		workflow.name,
+		`Status: ${workflow.is_run ? 'complete' : 'not run'}`,
 		`Time limit: ${workflow.duration_minutes} minute${workflow.duration_minutes === 1 ? '' : 's'}`,
 		`Apps: ${formatList(workflow.apps)}`,
 		`Web URLs: ${formatList(workflow.web_urls)}`,

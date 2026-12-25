@@ -1,21 +1,48 @@
 import {homedir} from 'node:os';
 import path from 'node:path';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useApp, useInput} from 'ink';
-import {parseSpaceDelimitedList, runWorkflow, SystemActionExecutor, WorkflowClock, WorkflowStore, type TimerSnapshot, type Workflow} from '../core/index.js';
-import {createLlamaServeManager, createSandboxedTimeboxAgent, type WorkflowAgentEvent, type WorkflowAgentHost} from '../agent/index.js';
+import {
+	parseSpaceDelimitedList,
+	runWorkflow,
+	SystemActionExecutor,
+	WorkflowClock,
+	WorkflowStore,
+	type TimerSnapshot,
+	type Workflow,
+} from '../core/index.js';
+import {
+	createLlamaServeManager,
+	createSandboxedTimeboxAgent,
+	type WorkflowAgentHost,
+} from '../agent/index.js';
 import {formatWorkflow} from './workflow-format.js';
-import {validatePromptAnswer} from './workflow-prompts.js';
+import {validateCreatePromptAnswer} from './workflow-prompts.js';
 import {failure, success, type Result} from '../core/result.js';
 
-type Message = {id: number; role: 'you' | 'timebox'; text: string; boldLines?: ReadonlySet<string>};
-type PromptSession = {kind: 'create' | 'edit' | 'confirm-complete'; name?: string; values: string[]; index: number};
+export type Message = {
+	id: number;
+	role: 'you' | 'timebox' | 'agent';
+	text: string;
+	boldLines?: ReadonlySet<string>;
+};
+type CreateSession = {values: string[]; index: number};
 
-const HELP_SECTION_TITLES = new Set(['Workflows:', 'While a workflow is running:', 'Other:']);
+const HELP_SECTION_TITLES = new Set([
+	'Workflows:',
+	'While a workflow is running:',
+	'Editing workflows:',
+	'Other:',
+]);
 const STATUS_SECTION_TITLES = new Set(['Run today:', 'Not run yet:']);
 
-const CREATE_PROMPTS = ['Workflow name', 'Time in minutes', 'Apps (space separated)', 'Web URLs (space separated)', 'Files (quote paths with spaces)'];
-const EDIT_PROMPTS = ['Time in minutes', 'Apps (space separated)', 'Web URLs (space separated)', 'Files (quote paths with spaces)'];
+const CREATE_PROMPTS = [
+	'Workflow name',
+	'Time in minutes',
+	'Apps (space separated)',
+	'Web URLs (space separated)',
+	'Files (quote paths with spaces)',
+];
 
 /**
  * Renders the full-screen Timebox interface and dispatches interactive commands.
@@ -23,29 +50,42 @@ const EDIT_PROMPTS = ['Time in minutes', 'Apps (space separated)', 'Web URLs (sp
  */
 export default function App() {
 	const {exit} = useApp();
-	const [size, setSize] = useState({columns: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24});
+	const [size, setSize] = useState({
+		columns: process.stdout.columns ?? 80,
+		rows: process.stdout.rows ?? 24,
+	});
 	const [input, setInput] = useState('');
-	const [messages, setMessages] = useState<Message[]>([
-		{id: 0, role: 'timebox', text: 'Welcome to Timebox! Type /help to see commands, or type a message to send to the agent.'},
-	]);
+	const [messages, setMessages] = useState<Message[]>([]);
 	const [scrollOffset, setScrollOffset] = useState(0);
-	const [prompt, setPrompt] = useState<PromptSession>();
+	const [createSession, setCreateSession] = useState<CreateSession>();
 	const [runningWorkflowName, setRunningWorkflowName] = useState('');
 	const [agentBusy, setAgentBusy] = useState(false);
-	const [timerSnapshot, setTimerSnapshot] = useState<TimerSnapshot>({workflow: '', remainingSeconds: 0, muted: false, running: false});
+	const [timerSnapshot, setTimerSnapshot] = useState<TimerSnapshot>({
+		workflow: '',
+		remainingSeconds: 0,
+		muted: false,
+		running: false,
+	});
 	const nextId = useRef(1);
 	const runningWorkflowRef = useRef('');
 	const agentBusyRef = useRef(false);
 	const mountedRef = useRef(true);
-	const timer = useMemo(() => new WorkflowClock(
-		text => {
-			if (!mountedRef.current) return;
-			setMessages(previous => [...previous, {id: nextId.current++, role: 'timebox', text}]);
-			setScrollOffset(0);
-		},
-	), []);
+	const timer = useMemo(
+		() =>
+			new WorkflowClock(text => {
+				if (!mountedRef.current) return;
+				setMessages(previous => [
+					...previous,
+					{id: nextId.current++, role: 'timebox', text},
+				]);
+				setScrollOffset(0);
+			}),
+		[],
+	);
 	const store = useMemo(() => {
-		const directory = process.env['TIMEBOX_DATA_DIR'] ?? path.join(homedir(), '.timebox', 'workflows');
+		const directory =
+			process.env['TIMEBOX_DATA_DIR'] ??
+			path.join(homedir(), '.timebox', 'workflows');
 		return new WorkflowStore(directory);
 	}, []);
 	const actions = useMemo(() => new SystemActionExecutor(), []);
@@ -58,7 +98,11 @@ export default function App() {
 	}, []);
 
 	useEffect(() => {
-		const resize = () => setSize({columns: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24});
+		const resize = () =>
+			setSize({
+				columns: process.stdout.columns ?? 80,
+				rows: process.stdout.rows ?? 24,
+			});
 		process.stdout.on('resize', resize);
 		return () => {
 			process.stdout.off('resize', resize);
@@ -83,13 +127,19 @@ export default function App() {
 			const snapshot = timer.getSnapshot();
 			if (!snapshot.running) return;
 			setTimerSnapshot(previous => {
-				const previousMinutes = Math.max(0, Math.ceil(previous.remainingSeconds / 60));
-				const nextMinutes = Math.max(0, Math.ceil(snapshot.remainingSeconds / 60));
+				const previousMinutes = Math.max(
+					0,
+					Math.ceil(previous.remainingSeconds / 60),
+				);
+				const nextMinutes = Math.max(
+					0,
+					Math.ceil(snapshot.remainingSeconds / 60),
+				);
 				if (
-					previous.running === snapshot.running
-					&& previous.workflow === snapshot.workflow
-					&& previous.muted === snapshot.muted
-					&& previousMinutes === nextMinutes
+					previous.running === snapshot.running &&
+					previous.workflow === snapshot.workflow &&
+					previous.muted === snapshot.muted &&
+					previousMinutes === nextMinutes
 				) {
 					return previous;
 				}
@@ -101,19 +151,65 @@ export default function App() {
 
 	const syncTimerSnapshot = () => {
 		const snapshot = timer.getSnapshot();
-		setTimerSnapshot(previous => (snapshot.running || !runningWorkflowRef.current ? snapshot : {...previous, muted: snapshot.muted}));
+		setTimerSnapshot(previous =>
+			snapshot.running || !runningWorkflowRef.current
+				? snapshot
+				: {...previous, muted: snapshot.muted},
+		);
 	};
 
-	const addMessage = (role: Message['role'], text: string, boldLines?: ReadonlySet<string>) => {
-		if (!mountedRef.current) return;
-		setMessages(previous => [...previous, {id: nextId.current++, role, text, ...(boldLines ? {boldLines} : {})}]);
-		setScrollOffset(0);
-	};
-	const respond = (text: string, boldLines?: ReadonlySet<string>) => addMessage('timebox', text, boldLines);
+	const addMessage = useCallback(
+		(role: Message['role'], text: string, boldLines?: ReadonlySet<string>) => {
+			if (!mountedRef.current) return;
+			setMessages(previous => [
+				...previous,
+				{id: nextId.current++, role, text, ...(boldLines ? {boldLines} : {})},
+			]);
+			setScrollOffset(0);
+		},
+		[],
+	);
+	const respond = useCallback(
+		(text: string, boldLines?: ReadonlySet<string>) =>
+			addMessage('timebox', text, boldLines),
+		[addMessage],
+	);
+	const respondAgent = useCallback(
+		(text: string) => addMessage('agent', text),
+		[addMessage],
+	);
+
+	/** Reads workflow completion status from disk and replaces the transcript with it. */
+	const showStatusScreen = useCallback(
+		async (prefix?: string, clearInput = false) => {
+			const statusMessage = await loadStatusMessage(store);
+			if (!mountedRef.current) return;
+			const nextMessages: Message[] = [];
+			if (prefix) {
+				nextMessages.push({
+					id: nextId.current++,
+					role: 'timebox',
+					text: prefix,
+				});
+			}
+			nextMessages.push({
+				id: nextId.current++,
+				role: 'timebox',
+				text: statusMessage.text,
+				...(statusMessage.boldLines
+					? {boldLines: statusMessage.boldLines}
+					: {}),
+			});
+			setMessages(nextMessages);
+			setScrollOffset(0);
+			if (clearInput) setInput('');
+		},
+		[store],
+	);
 
 	/**
-	 * Starts a saved workflow, launches its items, and keeps timer UI state synchronized.
-	 * Shared by `/run` and the LangChain agent's `run_workflow` tool.
+	 * Starts a saved workflow, marks it complete for today immediately, launches its items,
+	 * and keeps timer UI state synchronized. Shared by `/run` and the LangChain agent.
 	 */
 	const startWorkflow = async (name: string): Promise<Result<Workflow>> => {
 		if (timer.getSnapshot().running || runningWorkflowRef.current) {
@@ -121,52 +217,48 @@ export default function App() {
 		}
 		const found = await store.read(name);
 		if (!found.ok) return found;
-		const workflow = found.value;
+		const marked = await store.setRunStatus(found.value.name, true);
+		if (!marked.ok) return marked;
+		const workflow = marked.value;
 		runningWorkflowRef.current = workflow.name;
 		if (mountedRef.current) {
 			setRunningWorkflowName(workflow.name);
-			setTimerSnapshot({...timer.getSnapshot(), workflow: workflow.name, remainingSeconds: workflow.duration_minutes * 60, running: true});
+			setTimerSnapshot({
+				...timer.getSnapshot(),
+				workflow: workflow.name,
+				remainingSeconds: workflow.duration_minutes * 60,
+				running: true,
+			});
 		}
 		void runWorkflow(
 			workflow,
 			action => actions.execute(action),
 			current => timer.wait(current),
-		).then(async result => {
-			if (!mountedRef.current) return;
-			setTimerSnapshot(timer.getSnapshot());
-			if (result.ok) {
-				const updated = await store.setRunStatus(workflow.name, true);
-				respond(updated.ok
-					? `Timer finished for ${workflow.name}. Marked as complete for today.`
-					: `Timer finished for ${workflow.name}, but couldn't save status: ${updated.message}`);
-			} else if (result.message === 'Workflow stopped by user.') {
-				setPrompt({kind: 'confirm-complete', name: workflow.name, values: [], index: 0});
-				respond(`Stopped ${workflow.name}. Mark it as complete for today? (y/n)`);
-			} else {
-				respond(result.message);
-			}
-		}).finally(() => {
-			runningWorkflowRef.current = '';
-			if (mountedRef.current) setRunningWorkflowName('');
-		});
+		)
+			.then(async result => {
+				if (!mountedRef.current) return;
+				setTimerSnapshot(timer.getSnapshot());
+				if (result.ok) {
+					await showStatusScreen(`Timer finished for ${workflow.name}.`, true);
+				} else if (result.message === 'Workflow stopped by user.') {
+					await showStatusScreen(
+						`Stopped ${workflow.name}. Marked complete for today.`,
+						true,
+					);
+				} else {
+					await showStatusScreen(result.message, true);
+				}
+			})
+			.finally(() => {
+				runningWorkflowRef.current = '';
+				if (mountedRef.current) setRunningWorkflowName('');
+			});
 		return success(workflow);
 	};
 
-	const addWorkflowTime = (minutes: number): Result<TimerSnapshot> => {
-		const added = timer.addTime(minutes);
-		const snapshot = timer.getSnapshot();
-		if (mountedRef.current) setTimerSnapshot(snapshot);
-		return added.ok ? success(snapshot) : added;
-	};
-
-	const muteTimer = (): TimerSnapshot => {
-		timer.mute();
-		if (mountedRef.current) syncTimerSnapshot();
-		return timer.getSnapshot();
-	};
-
-	const unmuteTimer = (): TimerSnapshot => {
-		timer.unmute();
+	const setAlertsEnabled = (enabled: boolean): TimerSnapshot => {
+		if (enabled) timer.unmute();
+		else timer.mute();
 		if (mountedRef.current) syncTimerSnapshot();
 		return timer.getSnapshot();
 	};
@@ -181,108 +273,107 @@ export default function App() {
 	const currentAgentHost: WorkflowAgentHost = {
 		store,
 		startWorkflow,
-		addTime: addWorkflowTime,
-		muteTimer,
-		unmuteTimer,
+		setAlertsEnabled,
 		stopWorkflow: stopActiveWorkflow,
 		getTimerSnapshot: () => timer.getSnapshot(),
-		onEvent: event => {
-			if (!mountedRef.current) return;
-			if (event.type === 'run_status_changed') {
-				setPrompt(current => (current?.kind === 'confirm-complete' && current.name === event.workflow.name ? undefined : current));
-			}
-			respond(formatAgentEvent(event));
-		},
 	};
 	const agentHostRef = useRef<WorkflowAgentHost>(currentAgentHost);
 	agentHostRef.current = currentAgentHost;
 
 	const llamaServer = useMemo(() => createLlamaServeManager(), []);
 
-	const agent = useMemo(() => createSandboxedTimeboxAgent({
-		host: {
-			store,
-			startWorkflow: name => agentHostRef.current.startWorkflow(name),
-			addTime: minutes => agentHostRef.current.addTime(minutes),
-			muteTimer: () => agentHostRef.current.muteTimer(),
-			unmuteTimer: () => agentHostRef.current.unmuteTimer(),
-			stopWorkflow: () => agentHostRef.current.stopWorkflow(),
-			getTimerSnapshot: () => agentHostRef.current.getTimerSnapshot(),
-			onEvent: event => agentHostRef.current.onEvent?.(event),
-		},
-	}), [store]);
+	const agent = useMemo(
+		() =>
+			createSandboxedTimeboxAgent({
+				host: {
+					store,
+					startWorkflow: name => agentHostRef.current.startWorkflow(name),
+					setAlertsEnabled: enabled =>
+						agentHostRef.current.setAlertsEnabled(enabled),
+					stopWorkflow: () => agentHostRef.current.stopWorkflow(),
+					getTimerSnapshot: () => agentHostRef.current.getTimerSnapshot(),
+					onEvent: event => agentHostRef.current.onEvent?.(event),
+				},
+			}),
+		[store],
+	);
+
+	useEffect(() => {
+		void showStatusScreen(
+			'Welcome to Timebox! Type /help for commands, or send a message to the agent.',
+		);
+	}, [showStatusScreen]);
 
 	useEffect(() => {
 		let active = true;
 		void llamaServer.ensureReady().then(result => {
 			// Skip printing here if a submitted message is already awaiting ensureReady() and will report it.
 			if (!active || result.ok || agentBusyRef.current) return;
-			respond(result.message);
+			respondAgent(result.message);
 		});
 		return () => {
 			active = false;
 			agent.dispose?.();
 			llamaServer.stop();
 		};
-	}, [agent, llamaServer]);
+	}, [agent, llamaServer, respondAgent]);
 
 	/**
-	 * Persists a fully collected create or edit prompt session.
-	 * @param session Validated answers and workflow identity for the active prompt sequence.
+	 * Persists a fully collected `/create` prompt session.
+	 * @param session Validated answers for the active create sequence.
 	 */
-	const finishPrompt = async (session: PromptSession) => {
-		const lists = parsePromptLists(session.values, session.kind === 'create' ? 2 : 1);
+	const finishCreate = async (session: CreateSession) => {
+		const lists = parsePromptLists(session.values, 2);
 		if (!lists.ok) {
 			respond(lists.message);
-			setPrompt(undefined);
+			setCreateSession(undefined);
 			return;
 		}
-		const result = session.kind === 'create'
-			? await store.create({
-				name: session.values[0]!,
-				durationMinutes: Number(session.values[1]),
-				...lists.value,
-			})
-			: await store.update(session.name!, {
-				durationMinutes: Number(session.values[0]),
-				...lists.value,
-			});
+		const result = await store.create({
+			name: session.values[0]!,
+			durationMinutes: Number(session.values[1]),
+			...lists.value,
+		});
 		if (!result.ok) respond(result.message);
-		else respond(`Workflow ${session.kind === 'create' ? 'created' : 'updated'}: ${result.value.name}`);
-		setPrompt(undefined);
+		else respond(`Workflow created: ${result.value.name}`);
+		setCreateSession(undefined);
 	};
 
 	/**
-	 * Validates one prompt answer and advances only when it is valid.
+	 * Validates one `/create` prompt answer and advances only when it is valid.
 	 * @param answer Raw value entered for the active prompt.
 	 */
-	const submitPromptAnswer = async (answer: string) => {
-		if (!prompt || prompt.kind === 'confirm-complete') return;
-		const validation = validatePromptAnswer(prompt.kind, prompt.index, answer);
+	const submitCreateAnswer = async (answer: string) => {
+		if (!createSession) return;
+		const validation = validateCreatePromptAnswer(createSession.index, answer);
 		if (!validation.ok) {
-			respond(`Invalid ${promptLabels(prompt)[prompt.index]?.toLowerCase()}: ${validation.message} Try again.`);
+			respond(
+				`Invalid ${CREATE_PROMPTS[createSession.index]?.toLowerCase()}: ${validation.message} Try again.`,
+			);
 			return;
 		}
 		const accepted = validation.value;
-		if (prompt.kind === 'create' && prompt.index === 0) {
+		if (createSession.index === 0) {
 			const existing = await store.exists(accepted);
 			if (!existing.ok) {
 				respond(existing.message);
 				return;
 			}
 			if (existing.value) {
-				respond(`Invalid workflow name: Workflow '${accepted}' already exists. Try again.`);
+				respond(
+					`Invalid workflow name: Workflow '${accepted}' already exists. Try again.`,
+				);
 				return;
 			}
 		}
-		const values = [...prompt.values, accepted];
-		if (prompt.index + 1 >= promptLabels(prompt).length) {
-			void finishPrompt({...prompt, values});
+		const values = [...createSession.values, accepted];
+		if (createSession.index + 1 >= CREATE_PROMPTS.length) {
+			void finishCreate({values, index: createSession.index});
 			return;
 		}
-		const next = {...prompt, values, index: prompt.index + 1};
-		setPrompt(next);
-		respond(`${promptLabels(next)[next.index]}:`);
+		const next = {values, index: createSession.index + 1};
+		setCreateSession(next);
+		respond(`${CREATE_PROMPTS[next.index]} (or /cancel):`);
 	};
 
 	/**
@@ -291,27 +382,13 @@ export default function App() {
 	 */
 	const submit = async (raw: string) => {
 		const command = raw.trim();
-		if (prompt) {
+		if (createSession) {
 			addMessage('you', command || '(empty)');
-			if (prompt.kind === 'confirm-complete') {
-				const answer = command.toLowerCase();
-				if (answer === 'y' || answer === 'yes') {
-					const updated = await store.setRunStatus(prompt.name!, true);
-					setPrompt(undefined);
-					respond(updated.ok ? `Marked ${prompt.name} as complete for today.` : updated.message);
-				} else if (answer === 'n' || answer === 'no' || answer === '/cancel') {
-					setPrompt(undefined);
-					respond(`Okay, ${prompt.name} wasn't marked as complete.`);
-				} else {
-					respond('Please answer y or n.');
-				}
-				return;
-			}
 			if (command === '/cancel') {
-				setPrompt(undefined);
-				respond('Workflow editing cancelled.');
+				setCreateSession(undefined);
+				respond('Workflow creation cancelled.');
 			} else {
-				void submitPromptAnswer(command);
+				void submitCreateAnswer(command);
 			}
 			return;
 		}
@@ -320,7 +397,7 @@ export default function App() {
 
 		if (!command.startsWith('/')) {
 			if (agentBusyRef.current) {
-				respond('Still waiting on the agent response.');
+				respondAgent('Still waiting on the agent response.');
 				return;
 			}
 			agentBusyRef.current = true;
@@ -328,11 +405,11 @@ export default function App() {
 			try {
 				const ready = await llamaServer.ensureReady();
 				if (!ready.ok) {
-					respond(ready.message);
+					respondAgent(ready.message);
 					return;
 				}
 				const result = await agent.send(command);
-				respond(result.ok ? result.value : result.message);
+				respondAgent(result.ok ? result.value : result.message);
 			} finally {
 				agentBusyRef.current = false;
 				if (mountedRef.current) setAgentBusy(false);
@@ -341,134 +418,113 @@ export default function App() {
 		}
 
 		const [name, ...args] = command.slice(1).split(/\s+/);
-		const workflowName = args[0];
+		const argument = args[0];
 		switch (name?.toLowerCase()) {
-				case 'help':
-					respond(helpText(), HELP_SECTION_TITLES);
-					break;
-				case 'list': {
-					const result = await store.listNames();
-					respond(!result.ok ? result.message : result.value.length ? result.value.join('\n') : 'No workflows yet. Use /create to add one.');
-					break;
-				}
-				case 'status': {
-					const listed = await store.listNames();
-					if (!listed.ok) {
-						respond(listed.message);
-						break;
-					}
-					if (!listed.value.length) {
-						respond('No workflows yet. Use /create to add one.');
-						break;
-					}
-					const results = await Promise.all(listed.value.map(workflowName => store.read(workflowName)));
-					const invalid = results.find(result => !result.ok);
-					if (invalid && !invalid.ok) {
-						respond(invalid.message);
-						break;
-					}
-					const workflows = results.flatMap(result => (result.ok ? [result.value] : []));
-					respond(formatStatus(workflows), STATUS_SECTION_TITLES);
+			case 'help':
+				respond(helpText(), HELP_SECTION_TITLES);
+				break;
+			case 'show': {
+				const listed = argument ? undefined : await store.listNames();
+				if (listed && !listed.ok) {
+					respond(listed.message);
 					break;
 				}
-				case 'show': {
-					const listed = workflowName ? undefined : await store.listNames();
-					if (listed && !listed.ok) {
-						respond(listed.message);
-						break;
-					}
-					const names = workflowName ? [workflowName] : listed?.value ?? [];
-					if (!names.length) {
-						respond('No workflows to show. Use /create to add one.');
-						break;
-					}
-					const results = await Promise.all(names.map(name => store.read(name)));
-					const invalid = results.find(result => !result.ok);
-					respond(invalid && !invalid.ok ? invalid.message : results.map(result => result.ok ? formatWorkflow(result.value) : '').join('\n\n'));
+				const names = argument ? [argument] : (listed?.value ?? []);
+				if (!names.length) {
+					respond('No workflows yet. Use /create to add one.');
 					break;
 				}
-				case 'create':
-					setPrompt({kind: 'create', values: [], index: 0});
-					respond(`${CREATE_PROMPTS[0]}:`);
-					break;
-				case 'edit': {
-					if (!workflowName) {
-						respond('Usage: /edit <workflow-name>');
-						break;
-					}
-					const found = await store.read(workflowName);
-					if (!found.ok) {
-						respond(found.message);
-						break;
-					}
-					const workflow = found.value;
-					const values = [String(workflow.duration_minutes), workflow.apps.join(' '), workflow.web_urls.join(' '), workflow.files.map(quoteIfNeeded).join(' ')];
-					setPrompt({kind: 'edit', name: workflow.name, values: [], index: 0});
-					respond(`Editing ${workflow.name}. Its name stays fixed. Current values: ${values.join(' | ')}`);
-					respond(`${EDIT_PROMPTS[0]}:`);
+				const results = await Promise.all(
+					names.map(workflowName => store.read(workflowName)),
+				);
+				const invalid = results.find(result => !result.ok);
+				if (invalid && !invalid.ok) {
+					respond(invalid.message);
 					break;
 				}
-				case 'delete': {
-					if (!workflowName) {
-						respond('Usage: /delete <workflow-name>');
-						break;
-					}
-					const deleted = await store.delete(workflowName);
-					respond(deleted.ok ? `Deleted workflow ${workflowName}.` : deleted.message);
+				const workflows = results.flatMap(result =>
+					result.ok ? [result.value] : [],
+				);
+				if (argument) {
+					respond(formatWorkflow(workflows[0]!));
+				} else {
+					respond(formatWorkflowList(workflows), STATUS_SECTION_TITLES);
+				}
+				break;
+			}
+			case 'create':
+				setCreateSession({values: [], index: 0});
+				respond(`${CREATE_PROMPTS[0]} (or /cancel):`);
+				break;
+			case 'delete': {
+				if (!argument) {
+					respond('Usage: /delete <workflow-name>');
 					break;
 				}
-				case 'run': {
-					if (!workflowName) {
-						respond('Usage: /run <workflow-name>');
-						break;
-					}
-					const started = await startWorkflow(workflowName);
-					respond(started.ok ? `Starting ${started.value.name}.` : started.message);
+				const deleted = await store.delete(argument);
+				respond(deleted.ok ? `Deleted workflow ${argument}.` : deleted.message);
+				break;
+			}
+			case 'run': {
+				if (!argument) {
+					respond('Usage: /run <workflow-name>');
 					break;
 				}
-				case 'mute':
-					muteTimer();
-					respond('Timer reminders muted.');
-					break;
-				case 'unmute':
-					unmuteTimer();
-					respond('Timer reminders unmuted.');
-					break;
-				case 'add': {
-					const minutes = Number(workflowName);
-					if (!Number.isInteger(minutes) || minutes < 1) {
-						respond('Usage: /add <positive minutes>');
-						break;
-					}
-					const added = addWorkflowTime(minutes);
-					respond(added.ok ? `Added ${minutes} minute${minutes === 1 ? '' : 's'}.` : added.message);
+				const started = await startWorkflow(argument);
+				respond(
+					started.ok
+						? `Starting ${started.value.name}. Marked complete for today.`
+						: started.message,
+				);
+				break;
+			}
+			case 'alerts': {
+				const mode = argument?.toLowerCase();
+				if (mode !== 'on' && mode !== 'off') {
+					respond('Usage: /alerts <on|off>');
 					break;
 				}
-				case 'stop': {
-					const stopped = stopActiveWorkflow();
-					respond(stopped.ok ? 'Stopping the current workflow.' : stopped.message);
-					break;
-				}
-				case 'quit':
-				case 'exit':
-					exit();
-					break;
-				default:
-					respond(`Unknown command: /${name ?? ''}. Type /help for available commands.`);
+				setAlertsEnabled(mode === 'on');
+				respond(`Timer reminders turned ${mode}.`);
+				break;
+			}
+			case 'stop': {
+				const stopped = stopActiveWorkflow();
+				if (!stopped.ok) respond(stopped.message);
+				break;
+			}
+			case 'quit':
+			case 'exit':
+				exit();
+				break;
+			default:
+				respond(
+					`Unknown command: /${name ?? ''}. Type /help for available commands.`,
+				);
 		}
 	};
 
 	const width = Math.max(20, size.columns - 4);
 	const viewportHeight = Math.max(3, size.rows - 5);
-	const transcriptLines = messages.flatMap(message => wrapMessage(message, width));
+	const transcriptLines = buildTranscriptLines(messages, width);
 	const maxScroll = Math.max(0, transcriptLines.length - viewportHeight);
 	const clampedScrollOffset = Math.min(scrollOffset, maxScroll);
-	const visibleLines = transcriptLines.slice(maxScroll - clampedScrollOffset, maxScroll - clampedScrollOffset + viewportHeight);
-	const scrollbar = computeScrollbar(transcriptLines.length, viewportHeight, clampedScrollOffset);
-	const workflowStatus = runningWorkflowName || timerSnapshot.workflow || 'idle';
+	const visibleLines = transcriptLines.slice(
+		maxScroll - clampedScrollOffset,
+		maxScroll - clampedScrollOffset + viewportHeight,
+	);
+	const scrollbar = computeScrollbar(
+		transcriptLines.length,
+		viewportHeight,
+		clampedScrollOffset,
+	);
+	const workflowStatus =
+		runningWorkflowName || timerSnapshot.workflow || 'idle';
 
 	const scrollBy = (delta: number) => {
-		setScrollOffset(offset => Math.max(0, Math.min(maxScroll, Math.min(offset, maxScroll) + delta)));
+		setScrollOffset(offset =>
+			Math.max(0, Math.min(maxScroll, Math.min(offset, maxScroll) + delta)),
+		);
 	};
 
 	useInput((character, key) => {
@@ -510,7 +566,8 @@ export default function App() {
 			setInput(value => value.slice(0, -1));
 			return;
 		}
-		if (!key.ctrl && !key.meta && character) setInput(value => value + character);
+		if (!key.ctrl && !key.meta && character)
+			setInput(value => value + character);
 	});
 
 	return (
@@ -518,34 +575,122 @@ export default function App() {
 			<Box flexDirection="row" flexGrow={1} paddingX={1} overflow="hidden">
 				<Box flexDirection="column" flexGrow={1} overflow="hidden">
 					{visibleLines.map(line => (
-						<Text key={line.key} {...(line.role === 'you' ? {color: 'cyan'} : {})}>
-							{line.first && <Text bold>{line.role === 'you' ? 'you › ' : 'timebox › '}</Text>}
-							{line.bold ? <Text bold>{line.text}</Text> : line.text}
+						<Text
+							key={line.key}
+							{...(line.role === 'you' ? {color: 'cyan'} : {})}
+						>
+							{line.first && (
+								<Text
+									bold
+									{...(line.role === 'agent' ? {color: 'magenta'} : {})}
+								>
+									{roleLabel(line.role)}
+								</Text>
+							)}
+							{line.bold ? <Text bold>{line.text}</Text> : (line.text || ' ')}
 						</Text>
 					))}
 				</Box>
 				<Box flexDirection="column" width={1} marginLeft={1} flexShrink={0}>
-					{scrollbar && Array.from({length: viewportHeight}, (_, row) => {
-						const isThumb = row >= scrollbar.top && row < scrollbar.top + scrollbar.height;
-						return <Text key={row} color={isThumb ? 'cyan' : 'gray'}>{isThumb ? '┃' : '│'}</Text>;
-					})}
+					{scrollbar &&
+						Array.from({length: viewportHeight}, (_, row) => {
+							const isThumb =
+								row >= scrollbar.top && row < scrollbar.top + scrollbar.height;
+							return (
+								<Text key={row} color={isThumb ? 'cyan' : 'gray'}>
+									{isThumb ? '┃' : '│'}
+								</Text>
+							);
+						})}
 				</Box>
 			</Box>
-			<Box paddingX={1} height={1} overflow="hidden"><Text color="gray">{buildDivider(size.columns, maxScroll, clampedScrollOffset)}</Text></Box>
+			<Box paddingX={1} height={1} overflow="hidden">
+				<Text color="gray">
+					{buildDivider(size.columns, maxScroll, clampedScrollOffset)}
+				</Text>
+			</Box>
 			<Box paddingX={1} justifyContent="space-between">
-				<Text>WORKFLOW <Text color={workflowStatus === 'idle' ? 'gray' : 'cyan'}>{workflowStatus}</Text></Text>
-				{agentBusy && <Text>AGENT <Text color="magenta">thinking</Text></Text>}
-				<Text>TIME <Text color="yellow">{timerSnapshot.running ? formatMinutes(timerSnapshot.remainingSeconds) : '--'}</Text></Text>
-				<Text>ALERTS <Text color={timerSnapshot.muted ? 'red' : 'green'}>{timerSnapshot.muted ? 'muted' : 'on'}</Text></Text>
+				<Text>
+					WORKFLOW{' '}
+					<Text color={workflowStatus === 'idle' ? 'gray' : 'cyan'}>
+						{workflowStatus}
+					</Text>
+				</Text>
+				<Text>
+					AGENT{' '}
+					<Text color={agentBusy ? 'magenta' : 'gray'}>
+						{agentBusy ? 'thinking' : 'idle'}
+					</Text>
+				</Text>
+				<Text>
+					TIME{' '}
+					<Text color="yellow">
+						{timerSnapshot.running
+							? formatMinutes(timerSnapshot.remainingSeconds)
+							: '--'}
+					</Text>
+				</Text>
+				<Text>
+					ALERTS{' '}
+					<Text color={timerSnapshot.muted ? 'red' : 'green'}>
+						{timerSnapshot.muted ? 'off' : 'on'}
+					</Text>
+				</Text>
 			</Box>
 			<Box borderStyle="round" borderColor="gray" paddingX={1} height={3}>
-				<Text color="green" bold>› </Text><Text {...(input ? {} : {color: 'gray'})} wrap="truncate">{input || (prompt ? `Answer: ${promptLabels(prompt)[prompt.index]}` : agentBusy ? 'Agent is thinking...' : 'Message or /command')}</Text><Text color="gray">▌</Text>
+				<Text color="green" bold>
+					›{' '}
+				</Text>
+				<Text {...(input ? {} : {color: 'gray'})} wrap="truncate">
+					{input ||
+						(createSession
+							? `Answer: ${CREATE_PROMPTS[createSession.index]} (or /cancel)`
+							: agentBusy
+								? 'Agent is thinking...'
+								: 'Message or /command')}
+				</Text>
+				<Text color="gray">▌</Text>
 			</Box>
 		</Box>
 	);
 }
 
-type TranscriptLine = {key: string; role: Message['role']; text: string; first: boolean; bold?: boolean};
+type TranscriptLine = {
+	key: string;
+	role: Message['role'];
+	text: string;
+	first: boolean;
+	bold?: boolean;
+};
+
+/** Returns the transcript speaker prefix for a message role. */
+function roleLabel(role: Message['role']): string {
+	if (role === 'you') return 'you › ';
+	if (role === 'agent') return 'agent › ';
+	return 'timebox › ';
+}
+
+/**
+ * Wraps transcript messages and appends a blank line after each `timebox` or `agent` response.
+ */
+export function buildTranscriptLines(
+	messages: Message[],
+	width: number,
+): TranscriptLine[] {
+	const lines: TranscriptLine[] = [];
+	for (const message of messages) {
+		lines.push(...wrapMessage(message, width));
+		if (message.role === 'timebox' || message.role === 'agent') {
+			lines.push({
+				key: `gap-${message.id}`,
+				role: 'timebox',
+				text: ' ',
+				first: false,
+			});
+		}
+	}
+	return lines;
+}
 
 /**
  * Wraps a transcript message to the available width while preserving its speaker label.
@@ -554,7 +699,7 @@ type TranscriptLine = {key: string; role: Message['role']; text: string; first: 
  * @returns Display lines with stable keys and role metadata.
  */
 export function wrapMessage(message: Message, width: number): TranscriptLine[] {
-	const label = `${message.role === 'you' ? 'you › ' : 'timebox › '}`;
+	const label = roleLabel(message.role);
 	const textWidth = Math.max(8, width - label.length);
 	const pieces = message.text.split('\n').flatMap(line => {
 		const bold = Boolean(message.boldLines?.has(line));
@@ -609,15 +754,26 @@ export function computeScrollbar(
 	if (totalLines <= viewportHeight || viewportHeight <= 0) return undefined;
 	const maxScroll = totalLines - viewportHeight;
 	const clampedOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
-	const height = Math.max(1, Math.min(viewportHeight, Math.round((viewportHeight / totalLines) * viewportHeight)));
+	const height = Math.max(
+		1,
+		Math.min(
+			viewportHeight,
+			Math.round((viewportHeight / totalLines) * viewportHeight),
+		),
+	);
 	const maxTop = viewportHeight - height;
 	const scrollTop = maxScroll - clampedOffset;
-	const top = maxScroll === 0 ? 0 : Math.round((scrollTop / maxScroll) * maxTop);
+	const top =
+		maxScroll === 0 ? 0 : Math.round((scrollTop / maxScroll) * maxTop);
 	return {top, height};
 }
 
 /** Builds the divider rule with an optional scroll hint when the transcript overflows. */
-export function buildDivider(columns: number, maxScroll: number, scrollOffset: number): string {
+export function buildDivider(
+	columns: number,
+	maxScroll: number,
+	scrollOffset: number,
+): string {
 	const width = Math.max(0, columns - 2);
 	if (width === 0) return '';
 	let label = '';
@@ -633,10 +789,23 @@ export function buildDivider(columns: number, maxScroll: number, scrollOffset: n
 	return `${'─'.repeat(left)}${label}──`;
 }
 
-/** Returns the ordered field labels for the selected prompt sequence. */
-function promptLabels(session: PromptSession): string[] {
-	if (session.kind === 'confirm-complete') return ['y or n'];
-	return session.kind === 'create' ? CREATE_PROMPTS : EDIT_PROMPTS;
+/** Loads the formatted completion status message shown on launch and after a workflow ends. */
+async function loadStatusMessage(
+	store: WorkflowStore,
+): Promise<{text: string; boldLines?: ReadonlySet<string>}> {
+	const listed = await store.listNames();
+	if (!listed.ok) return {text: listed.message};
+	if (!listed.value.length)
+		return {text: 'No workflows yet. Use /create to add one.'};
+	const results = await Promise.all(
+		listed.value.map(workflowName => store.read(workflowName)),
+	);
+	const invalid = results.find(result => !result.ok);
+	if (invalid && !invalid.ok) return {text: invalid.message};
+	const workflows = results.flatMap(result =>
+		result.ok ? [result.value] : [],
+	);
+	return {text: formatStatus(workflows), boldLines: STATUS_SECTION_TITLES};
 }
 
 /**
@@ -655,13 +824,21 @@ function parsePromptLists(
 	if (!webUrls.ok) return webUrls;
 	const files = parseSpaceDelimitedList(values[startIndex + 2] ?? '');
 	if (!files.ok) return files;
-	return success({apps: apps.value, webUrls: webUrls.value, files: files.value});
+	return success({
+		apps: apps.value,
+		webUrls: webUrls.value,
+		files: files.value,
+	});
 }
 
 /** Formats workflows grouped by whether they have been run today. */
 export function formatStatus(workflows: Workflow[]): string {
-	const runToday = workflows.filter(workflow => workflow.is_run).map(workflow => `- ${workflow.name}`);
-	const notRun = workflows.filter(workflow => !workflow.is_run).map(workflow => `- ${workflow.name}`);
+	const runToday = workflows
+		.filter(workflow => workflow.is_run)
+		.map(workflow => `- ${workflow.name}`);
+	const notRun = workflows
+		.filter(workflow => !workflow.is_run)
+		.map(workflow => `- ${workflow.name}`);
 	return [
 		'Run today:',
 		...(runToday.length ? runToday : ['(none)']),
@@ -671,28 +848,44 @@ export function formatStatus(workflows: Workflow[]): string {
 	].join('\n');
 }
 
+/** Formats all workflows with full details grouped by whether they have been run today. */
+export function formatWorkflowList(workflows: Workflow[]): string {
+	const runToday = workflows
+		.filter(workflow => workflow.is_run)
+		.map(workflow => formatWorkflow(workflow));
+	const notRun = workflows
+		.filter(workflow => !workflow.is_run)
+		.map(workflow => formatWorkflow(workflow));
+	return [
+		'Run today:',
+		...(runToday.length ? [runToday.join('\n\n')] : ['(none)']),
+		'',
+		'Not run yet:',
+		...(notRun.length ? [notRun.join('\n\n')] : ['(none)']),
+	].join('\n');
+}
+
 /** Builds the TUI help text for every supported slash command. */
 export function helpText(): string {
-	const formatGroup = (entries: Array<[string, string]>) => entries.map(([command, description]) => `${command}: ${description}`);
+	const formatGroup = (entries: Array<[string, string]>) =>
+		entries.map(([command, description]) => `${command}: ${description}`);
 	const workflowCommands: Array<[string, string]> = [
-		['/list', 'See all your saved workflows.'],
-		['/status', 'See which workflows have been run today.'],
-		['/show <name>', 'View a workflow, or leave out the name to see them all.'],
-		['/create', 'Set up a new workflow step by step.'],
-		['/edit <name>', "Update a workflow's time, apps, links, or files."],
+		[
+			'/show <name>',
+			'View a workflow with its status and details, or leave out the name to see them all.',
+		],
+		['/create', 'Set up a new workflow step by step (type /cancel to abort).'],
 		['/delete <name>', 'Remove a workflow.'],
-		['/run <name>', 'Open everything in a workflow and start its timer.'],
+		[
+			'/run <name>',
+			'Starts the specified workflow. This command marks a workflow complete for today.',
+		],
 	];
 	const activeWorkflowCommands: Array<[string, string]> = [
-		['/add <minutes>', 'Add extra minutes to the running timer.'],
-		['/mute', 'Silence the 5-minute and 1-minute reminders.'],
-		['/unmute', 'Turn reminders back on.'],
-		['/stop', 'Stop the current workflow.'],
+		['/alerts <on|off>', 'Turn the 5-minute and 1-minute reminders on or off.'],
+		['/stop', 'Stop the current workflow and return to the status view.'],
 	];
-	const otherCommands: Array<[string, string]> = [
-		['/cancel', 'Cancel while creating or editing a workflow.'],
-		['/quit', 'Close Timebox (Ctrl+C works too).'],
-	];
+	const otherCommands: Array<[string, string]> = [['/quit', 'Close Timebox.']];
 	return [
 		'Workflows:',
 		...formatGroup(workflowCommands),
@@ -700,45 +893,13 @@ export function helpText(): string {
 		'While a workflow is running:',
 		...formatGroup(activeWorkflowCommands),
 		'',
+		'Editing workflows:',
+		'Edit a workflow directly by opening ~/.timebox/workflows/<name>.json',
+		'(or $TIMEBOX_DATA_DIR/<name>.json if set).',
+		'',
 		'Other:',
 		...formatGroup(otherCommands),
-		'',
-		'You can scroll with the arrow keys, Page Up/Down, or your mouse wheel.',
-		'Anything without a / is sent to the agent.',
 	].join('\n');
-}
-
-/**
- * Quotes a list value when whitespace would otherwise split it into multiple entries.
- * @param value App, URL, or file entry to display in a prompt hint.
- * @returns Original value, wrapped in escaped double quotes when it contains whitespace.
- */
-function quoteIfNeeded(value: string): string {
-	return /\s/.test(value) ? `"${value.replaceAll('"', '\\"')}"` : value;
-}
-
-/** Formats a state-changing event emitted by the LangChain agent for the TUI transcript. */
-export function formatAgentEvent(event: WorkflowAgentEvent): string {
-	switch (event.type) {
-		case 'created':
-			return `Workflow created: ${event.workflow.name} (${event.workflow.duration_minutes} minute${event.workflow.duration_minutes === 1 ? '' : 's'})`;
-		case 'updated':
-			return `Workflow updated: ${event.workflow.name}`;
-		case 'deleted':
-			return `Workflow deleted: ${event.name}`;
-		case 'run_status_changed':
-			return `Marked ${event.workflow.name} as ${event.workflow.is_run ? 'complete' : 'not run'} for today.`;
-		case 'started':
-			return `Starting ${event.workflow.name}.`;
-		case 'time_added':
-			return `Added ${event.minutes} minute${event.minutes === 1 ? '' : 's'}.`;
-		case 'muted':
-			return 'Timer reminders muted.';
-		case 'unmuted':
-			return 'Timer reminders unmuted.';
-		case 'stopped':
-			return 'Stopping the current workflow.';
-	}
 }
 
 /**

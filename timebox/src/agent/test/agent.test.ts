@@ -98,9 +98,7 @@ test('createTimeboxAgent executes tool calls through LangChain ReAct loop and em
 					snapshot.running = true;
 					return success(found.value);
 				},
-				addTime: () => failure('No workflow timer is running.'),
-				muteTimer: () => ({...snapshot}),
-				unmuteTimer: () => ({...snapshot}),
+				setAlertsEnabled: enabled => ({...snapshot, muted: !enabled}),
 				stopWorkflow: () => failure('No workflow is running.'),
 				getTimerSnapshot: () => ({...snapshot}),
 				onEvent: event => events.push(event),

@@ -51,10 +51,10 @@ test('protocol parsers accept valid NDJSON messages and reject malformed ones', 
 	assert.equal(parseHostMessage('{"type":"chat","id":"1"}'), undefined);
 
 	assert.deepEqual(
-		parseWorkerMessage('{"type":"tool_call","id":"3","name":"list_workflows","args":{}}'),
-		{type: 'tool_call', id: '3', name: 'list_workflows', args: {}},
+		parseWorkerMessage('{"type":"tool_call","id":"3","name":"show_workflow","args":{}}'),
+		{type: 'tool_call', id: '3', name: 'show_workflow', args: {}},
 	);
-	assert.equal(parseWorkerMessage('{"type":"tool_call","id":"3","name":"list_workflows","args":[]}'), undefined);
+	assert.equal(parseWorkerMessage('{"type":"tool_call","id":"3","name":"show_workflow","args":[]}'), undefined);
 });
 
 test('executeWorkflowTool enforces the allowlist and Zod schema validation', async () => {
@@ -63,9 +63,7 @@ test('executeWorkflowTool enforces the allowlist and Zod schema validation', asy
 		const tools = createWorkflowTools({
 			store,
 			startWorkflow: async () => failure('unused'),
-			addTime: () => failure('unused'),
-			muteTimer: () => ({workflow: '', remainingSeconds: 0, muted: true, running: false}),
-			unmuteTimer: () => ({workflow: '', remainingSeconds: 0, muted: false, running: false}),
+			setAlertsEnabled: enabled => ({workflow: '', remainingSeconds: 0, muted: !enabled, running: false}),
 			stopWorkflow: () => failure('unused'),
 			getTimerSnapshot: () => ({workflow: '', remainingSeconds: 0, muted: false, running: false}),
 		});
@@ -85,7 +83,7 @@ test('createRemoteWorkflowTools mirrors all host tool names and forwards calls',
 		forwarded.push([name, args]);
 		return JSON.stringify({ok: true});
 	});
-	assert.equal(remoteTools.length, 12);
+	assert.equal(remoteTools.length, 8);
 	const createTool = remoteTools.find(item => item.name === 'create_workflow');
 	assert.ok(createTool);
 	await createTool.invoke({name: 'Focus', durationMinutes: 20});
@@ -140,9 +138,7 @@ rl.on('line', line => {
 					if (!found.ok) return found;
 					return success(found.value);
 				},
-				addTime: () => failure('No workflow timer is running.'),
-				muteTimer: () => ({...snapshot}),
-				unmuteTimer: () => ({...snapshot}),
+				setAlertsEnabled: enabled => ({...snapshot, muted: !enabled}),
 				stopWorkflow: () => failure('No workflow is running.'),
 				getTimerSnapshot: () => ({...snapshot}),
 				onEvent: event => events.push(event),
@@ -170,9 +166,7 @@ test('sandbox client reports unexpected worker exits with stderr details', async
 			host: {
 				store,
 				startWorkflow: async () => failure('unused'),
-				addTime: () => failure('unused'),
-				muteTimer: () => ({workflow: '', remainingSeconds: 0, muted: false, running: false}),
-				unmuteTimer: () => ({workflow: '', remainingSeconds: 0, muted: false, running: false}),
+				setAlertsEnabled: enabled => ({workflow: '', remainingSeconds: 0, muted: !enabled, running: false}),
 				stopWorkflow: () => failure('unused'),
 				getTimerSnapshot: () => ({workflow: '', remainingSeconds: 0, muted: false, running: false}),
 			},

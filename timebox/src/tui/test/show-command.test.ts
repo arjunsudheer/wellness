@@ -12,13 +12,15 @@ const workflow = {
 	is_run: false,
 };
 
-test('show formats workflow details with comma-separated items', () => {
+test('formatWorkflow includes completion status and comma-separated items', () => {
 	assert.equal(formatWorkflow({...workflow,
+		is_run: true,
 		apps: ['Calculator', 'Editor'],
 		web_urls: ['https://one.example', 'https://two.example'],
 		files: ['/tmp/one.md', '/tmp/two.md'],
 	}), [
 		'deep-work',
+		'Status: complete',
 		'Time limit: 25 minutes',
 		'Apps: Calculator, Editor',
 		'Web URLs: https://one.example, https://two.example',
@@ -26,9 +28,10 @@ test('show formats workflow details with comma-separated items', () => {
 	].join('\n'));
 });
 
-test('show marks empty optional lists clearly', () => {
+test('formatWorkflow marks incomplete status and empty optional lists clearly', () => {
 	assert.equal(formatWorkflow(workflow), [
 		'deep-work',
+		'Status: not run',
 		'Time limit: 25 minutes',
 		'Apps: (none)',
 		'Web URLs: (none)',

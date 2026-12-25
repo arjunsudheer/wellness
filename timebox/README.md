@@ -16,6 +16,7 @@ cd timebox
 npm install
 npm run build
 npm test
+npm run eval
 npm start
 ```
 
@@ -35,25 +36,25 @@ npm start
 
 ## Using Timebox
 
+Workflow status (`Run today:` / `Not run yet:`) is displayed automatically on launch and whenever a workflow finishes or is stopped. Finishing or stopping a workflow clears the transcript and input box before showing the updated status.
+
 Workflows:
-- `/list` — see all saved workflows
-- `/status` — see which workflows have been run today
-- `/show <name>` — view a workflow, or leave out the name to see them all
-- `/create` — create a workflow (name, minutes, apps, web URLs, files)
-- `/edit <name>` — update a workflow's time, apps, links, or files (name stays fixed)
+- `/show <name>` — view a workflow with its status and details, or leave out the name to see them all grouped by complete vs. incomplete
+- `/create` — create a workflow (name, minutes, apps, web URLs, files; type `/cancel` to abort)
 - `/delete <name>` — remove a workflow
-- `/run <name>` — open everything in a workflow and start its timer
+- `/run <name>` — mark a workflow complete for today, open everything in it, and start its timer
 
 While a workflow is running:
-- `/add <minutes>` — add extra minutes to the running timer
-- `/mute` / `/unmute` — toggle the 5-minute and 1-minute reminders
-- `/stop` — stop the workflow and ask whether to mark it complete for today
+- `/alerts <on|off>` — turn the 5-minute and 1-minute reminders on or off
+- `/stop` — stop the current workflow and return to the status view
+
+Editing workflows:
+- Edit an existing workflow's JSON file directly at `~/.timebox/workflows/<name>.json` (or `$TIMEBOX_DATA_DIR/<name>.json` if set).
 
 Other:
-- `/cancel` — cancel creating or editing a workflow (or the completion prompt)
 - `/quit` — close Timebox (`Ctrl+C` also exits)
 
-Scroll the transcript with the arrow keys, `Page Up`/`Page Down`, `Home`/`End`, or your mouse wheel. Anything entered without a leading `/` is sent to the agent.
+Scroll the transcript with the arrow keys, `Page Up`/`Page Down`, `Home`/`End`, or your mouse wheel. Anything entered without a leading `/` is sent to the agent (labeled `agent ›`, with the status bar showing `AGENT idle` / `thinking`).
 
 Workflow names are stored in lowercase with spaces replaced by hyphens (punctuation other than hyphens is rejected). Separate list items with spaces and double-quote file paths containing spaces:
 
@@ -61,7 +62,7 @@ Workflow names are stored in lowercase with spaces replaced by hyphens (punctuat
 /tmp/notes.txt "/Users/me/My Files/outline.md"
 ```
 
-When a workflow timer finishes, `is_run` is marked `true`. If you stop it early, Timebox asks whether to mark it complete for today.
+When a workflow starts, `is_run` is marked `true` for the day (whether it finishes or is stopped early).
 
 On WSL, Timebox launches apps, web URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux file paths with `wslpath -w`. App entries on WSL should be executable names available on Windows `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
 
@@ -85,7 +86,13 @@ Workflows are stored under `~/.timebox/workflows`. Set `TIMEBOX_DATA_DIR` to use
 
 ## Running the sandboxed local agent (Gemma 4 E2B via llama.cpp + Docker)
 
-Messages typed without a leading `/` are sent to the LangChain JS ReAct agent running inside a hardened Docker container (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, no host volume mounts). The container cannot access `~/.timebox/workflows` or host apps directly. Instead, it forwards allowlisted tool calls (`list`, `status`, `show`, `create`, `edit`, `delete`, `run`, `add`, `mute`, `unmute`, `stop`, and marking completion status) over stdin/stdout JSON RPC to the TUI process, which executes them in user space against the real workflow store, timer, and status bar.
+Messages typed without a leading `/` are sent to the LangChain JS ReAct agent running inside a hardened Docker container (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, no host volume mounts). The container cannot access `~/.timebox/workflows` or host apps directly. Instead, it forwards allowlisted tool calls (`get_workflow_status`, `show_workflow`, `create_workflow`, `delete_workflow`, `set_workflow_run_status`, `run_workflow`, `set_timer_alerts`, and `stop_workflow`) over stdin/stdout JSON RPC to the TUI process, which executes them in user space against the real workflow store, timer, and status bar.
+
+Run the agent eval suite against `llama serve` (creates one temporary workflow in an isolated temp dir, inspects status, runs it, toggles alerts, stops it, and deletes it):
+
+```sh
+npm run eval
+```
 
 1. Build the agent sandbox image from `timebox/`:
 

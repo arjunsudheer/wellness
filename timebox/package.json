@@ -14,6 +14,7 @@
 		"build": "tsc",
 		"dev": "tsc --watch",
 		"start": "node dist/tui/cli.js",
+		"eval": "npm run build && node dist/agent/eval/run-eval.js",
 		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/agent/test/*.test.js dist-test/tui/test/*.test.js"
 	},
 	"files": [

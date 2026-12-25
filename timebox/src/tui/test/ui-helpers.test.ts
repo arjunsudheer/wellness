@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildDivider, computeScrollbar, formatAgentEvent, formatMinutes, formatStatus, helpText, wrapMessage} from '../app.js';
+import {buildDivider, buildTranscriptLines, computeScrollbar, formatMinutes, formatStatus, formatWorkflowList, helpText, wrapMessage} from '../app.js';
 import {workflow} from '../../core/test/helpers.js';
 
 test('formatMinutes rounds up to whole minutes without seconds', () => {
@@ -38,22 +38,57 @@ test('buildDivider stays within terminal width and shows scroll hints only on ov
 	assert.match(overflowScrolled, /4 more below/);
 });
 
-test('wrapMessage splits single words longer than available width', () => {
+test('wrapMessage splits single words longer than available width and preserves agent role', () => {
 	const lines = wrapMessage({id: 1, role: 'timebox', text: 'a'.repeat(40)}, 24);
 	assert.ok(lines.length >= 3);
 	assert.equal(lines.map(line => line.text.trim()).join(''), 'a'.repeat(40));
+
+	const agentLines = wrapMessage({id: 2, role: 'agent', text: 'hello world'}, 40);
+	assert.equal(agentLines[0]?.role, 'agent');
+	assert.equal(agentLines[0]?.first, true);
 });
 
-test('helpText uses plain language without internal implementation terms', () => {
+test('buildTranscriptLines appends a non-empty blank line after each timebox or agent response', () => {
+	const lines = buildTranscriptLines([
+		{id: 1, role: 'timebox', text: 'Status'},
+		{id: 2, role: 'you', text: 'first prompt'},
+		{id: 3, role: 'agent', text: 'first reply'},
+		{id: 4, role: 'you', text: 'second prompt'},
+		{id: 5, role: 'timebox', text: 'second reply'},
+	], 80);
+
+	assert.deepEqual(
+		lines.map(line => (line.text === ' ' ? '<blank>' : `${line.role}:${line.text}`)),
+		[
+			'timebox:Status',
+			'<blank>',
+			'you:first prompt',
+			'agent:first reply',
+			'<blank>',
+			'you:second prompt',
+			'timebox:second reply',
+			'<blank>',
+		],
+	);
+});
+
+test('helpText uses /show and reflects the simplified command set and manual JSON editing instructions', () => {
 	const text = helpText();
-	assert.doesNotMatch(text, /normalized|JSON|five prompts|rejected immediately/i);
 	assert.match(text, /Workflows:/);
 	assert.match(text, /While a workflow is running:/);
+	assert.match(text, /Editing workflows:/);
+	assert.match(text, /~\/\.timebox\/workflows\/<name>\.json/);
 	assert.match(text, /\/show <name>/);
-	assert.match(text, /sent to the agent/i);
-	for (const command of ['/list', '/status', '/show', '/create', '/edit', '/delete', '/run', '/mute', '/unmute', '/add', '/stop', '/cancel', '/quit']) {
-		assert.match(text, new RegExp(command));
+	assert.match(text, /\/create/);
+	assert.match(text, /\/delete <name>/);
+	assert.match(text, /\/run <name>/);
+	assert.match(text, /\/alerts <on\|off>/);
+	assert.match(text, /\/stop/);
+	assert.match(text, /\/quit/);
+	for (const removed of ['/list', '/status', '/edit', '/add ', '/mute', '/unmute']) {
+		assert.equal(text.includes(removed), false, `Expected helpText not to include '${removed}'`);
 	}
+	assert.doesNotMatch(text, /^\/cancel:/m);
 });
 
 test('formatStatus groups workflows by whether they have been run today', () => {
@@ -76,14 +111,11 @@ test('formatStatus groups workflows by whether they have been run today', () => 
 	].join('\n'));
 });
 
-test('formatAgentEvent describes state changes clearly for the TUI transcript', () => {
-	assert.equal(formatAgentEvent({type: 'created', workflow: workflow({name: 'study', duration_minutes: 1})}), 'Workflow created: study (1 minute)');
-	assert.equal(formatAgentEvent({type: 'updated', workflow: workflow({name: 'study'})}), 'Workflow updated: study');
-	assert.equal(formatAgentEvent({type: 'deleted', name: 'study'}), 'Workflow deleted: study');
-	assert.equal(formatAgentEvent({type: 'run_status_changed', workflow: workflow({name: 'study', is_run: true})}), 'Marked study as complete for today.');
-	assert.equal(formatAgentEvent({type: 'started', workflow: workflow({name: 'study'})}), 'Starting study.');
-	assert.equal(formatAgentEvent({type: 'time_added', minutes: 10, snapshot: {workflow: 'study', remainingSeconds: 600, muted: false, running: true}}), 'Added 10 minutes.');
-	assert.equal(formatAgentEvent({type: 'muted', snapshot: {workflow: 'study', remainingSeconds: 600, muted: true, running: true}}), 'Timer reminders muted.');
-	assert.equal(formatAgentEvent({type: 'unmuted', snapshot: {workflow: 'study', remainingSeconds: 600, muted: false, running: true}}), 'Timer reminders unmuted.');
-	assert.equal(formatAgentEvent({type: 'stopped', snapshot: {workflow: '', remainingSeconds: 0, muted: false, running: false}}), 'Stopping the current workflow.');
+test('formatWorkflowList includes full details grouped by completion status', () => {
+	const formatted = formatWorkflowList([
+		workflow({name: 'morning', is_run: true, duration_minutes: 15}),
+		workflow({name: 'deep-work', is_run: false, duration_minutes: 45}),
+	]);
+	assert.match(formatted, /Run today:\nmorning\nStatus: complete\nTime limit: 15 minutes/);
+	assert.match(formatted, /Not run yet:\ndeep-work\nStatus: not run\nTime limit: 45 minutes/);
 });
