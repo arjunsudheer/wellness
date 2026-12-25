@@ -55,31 +55,6 @@ export function resolveLlamaBinaryPath(
 }
 
 /**
- * Builds the `llama serve` command string for running Gemma 4 E2B locally for the Docker sandbox.
- * @param options Optional environment, home directory, platform, and model config overrides.
- * @returns Copy-pasteable `llama serve` invocation using the resolved binary and port.
- */
-export function formatLlamaServeCommand(options: {
-	env?: NodeJS.ProcessEnv;
-	home?: string;
-	platform?: NodeJS.Platform;
-	baseUrl?: string;
-} = {}): string {
-	const env = options.env ?? process.env;
-	const binary = resolveLlamaBinaryPath(env, options.home, options.platform);
-	const resolvedBaseUrl = options.baseUrl ?? resolveLlamaServerConfig(env).baseUrl;
-	let port = '9931';
-	try {
-		const parsed = new URL(resolvedBaseUrl);
-		if (parsed.port) port = parsed.port;
-	} catch {
-		// Fall back to the default `llama serve` port when the URL is malformed.
-	}
-
-	return `${binary} serve -hf ${DEFAULT_GEMMA_HF_REPO} --jinja --host 0.0.0.0 --port ${port}`;
-}
-
-/**
  * Resolves `llama serve` connection configuration from environment variables and defaults.
  * @param env Environment mapping to read `TIMEBOX_LLM_*` overrides from.
  * @returns Normalized connection settings for `ChatOpenAI`.

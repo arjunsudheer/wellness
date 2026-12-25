@@ -37,13 +37,12 @@ export function useAgentSession({host, onMessage}: UseAgentSessionOptions) {
 						agentHostRef.current.setAlertsEnabled(enabled),
 					stopWorkflow: () => agentHostRef.current.stopWorkflow(),
 					getTimerSnapshot: () => agentHostRef.current.getTimerSnapshot(),
-					onEvent: event => agentHostRef.current.onEvent?.(event),
 				},
 			}),
 		[store],
 	);
 
-	// Kick off `llama serve` readiness in the background on mount and tear down both processes on unmount.
+	// Track mount lifetime so in-flight agent replies do not call state setters after unmount.
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
@@ -51,7 +50,7 @@ export function useAgentSession({host, onMessage}: UseAgentSessionOptions) {
 		};
 	}, []);
 
-	// Kick off `llama serve` readiness in the background on mount and tear down both processes on unmount.
+	// Track mount lifetime so in-flight agent replies do not call state setters after unmount.
 	useEffect(() => {
 		let active = true;
 		void llamaServer.ensureReady().then(result => {

@@ -3,14 +3,12 @@ import type {Writable} from 'node:stream';
 /** Messages sent from the trusted host TUI to the sandboxed agent worker over stdin. */
 export type HostToWorkerMessage =
 	| {type: 'chat'; id: string; message: string}
-	| {type: 'reset'; id: string}
 	| {type: 'tool_result'; id: string; ok: boolean; result: string};
 
 /** Messages sent from the sandboxed agent worker back to the trusted host TUI over stdout. */
 export type WorkerToHostMessage =
 	| {type: 'tool_call'; id: string; name: string; args: Record<string, unknown>}
-	| {type: 'response'; id: string; ok: boolean; text: string}
-	| {type: 'reset_done'; id: string};
+	| {type: 'response'; id: string; ok: boolean; text: string};
 
 /** Writes one newline-delimited JSON protocol frame to a stream. */
 export function writeProtocolMessage(
@@ -29,9 +27,6 @@ export function parseHostMessage(line: string): HostToWorkerMessage | undefined 
 
 	if (parsed['type'] === 'chat' && typeof parsed['message'] === 'string') {
 		return {type: 'chat', id: parsed['id'], message: parsed['message']};
-	}
-	if (parsed['type'] === 'reset') {
-		return {type: 'reset', id: parsed['id']};
 	}
 	if (
 		parsed['type'] === 'tool_result'
@@ -77,9 +72,6 @@ export function parseWorkerMessage(line: string): WorkerToHostMessage | undefine
 			ok: parsed['ok'],
 			text: parsed['text'],
 		};
-	}
-	if (parsed['type'] === 'reset_done') {
-		return {type: 'reset_done', id: parsed['id']};
 	}
 
 	return undefined;

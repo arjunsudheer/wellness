@@ -8,7 +8,7 @@ import {
 
 const DEFAULT_SERVE_HOST = '0.0.0.0';
 const DEFAULT_SERVE_PORT = '9931';
-const DEFAULT_STARTUP_TIMEOUT_MS = 600_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const HEALTH_CHECK_TIMEOUT_MS = 1500;
 const MAX_OUTPUT_BYTES = 4000;
@@ -76,24 +76,14 @@ export function buildLlamaServeArgs(options: {
 	];
 }
 
-/** Probes `/health` (falling back to `/v1/models` on 404) without throwing on connection errors. */
+/** Probes `llama serve`'s `/health` endpoint without throwing on connection errors. */
 async function isServerHealthy(baseUrl: string, fetchImpl: typeof fetch): Promise<boolean> {
 	try {
 		const origin = new URL(baseUrl).origin;
 		const health = await fetchImpl(`${origin}/health`, {
 			signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
 		});
-		if (health.ok) return true;
-		if (health.status !== 404) return false;
-	} catch {
-		return false;
-	}
-
-	try {
-		const models = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, {
-			signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
-		});
-		return models.ok;
+		return health.ok;
 	} catch {
 		return false;
 	}

@@ -101,18 +101,6 @@ export class WorkflowClock {
 		this.muted = false;
 	}
 
-	/**
-	 * Adds time to an active countdown.
-	 * @param minutes Positive whole number of minutes to add.
-	 * @returns Success when added, or a message if the value or timer state is invalid.
-	 */
-	addTime(minutes: number): Result<void> {
-		if (!this.activeWorkflow) return failure('No workflow timer is running.');
-		if (!Number.isInteger(minutes) || minutes < 1) return failure('Use a positive whole number of minutes.');
-		this.endTime += minutes * 60_000;
-		return success(undefined);
-	}
-
 	/** @returns Success after stopping, or a message when no timer is active. */
 	stop(): Result<void> {
 		if (!this.finish) return failure('No workflow is running.');

@@ -140,7 +140,6 @@ export async function handleSlashCommand(
 			break;
 		}
 		case 'quit':
-		case 'exit':
 			exit();
 			break;
 		default:

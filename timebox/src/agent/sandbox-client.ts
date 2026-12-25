@@ -76,7 +76,7 @@ export function buildDockerRunArgs(options: {
  * and executes all allowlisted workflow tools in user space inside the host TUI process.
  * Spawns the container lazily on the first message so TUI startup stays instant.
  * @param options User-space host callbacks, Docker image override, and model configuration.
- * @returns Agent handle implementing `send`, `reset`, and `dispose`.
+ * @returns Agent handle implementing `send` and `dispose`.
  */
 export function createSandboxedTimeboxAgent(options: SandboxedAgentOptions): TimeboxAgent {
 	const image = options.image ?? (process.env['TIMEBOX_AGENT_IMAGE']?.trim() || DEFAULT_AGENT_IMAGE);
@@ -160,11 +160,6 @@ export function createSandboxedTimeboxAgent(options: SandboxedAgentOptions): Tim
 			if (!entry) return;
 			pending.delete(message.id);
 
-			if (message.type === 'reset_done') {
-				entry.resolve(success(''));
-				return;
-			}
-
 			entry.resolve(message.ok ? success(message.text) : failure(message.text));
 		});
 
@@ -208,10 +203,6 @@ export function createSandboxedTimeboxAgent(options: SandboxedAgentOptions): Tim
 					message: trimmed,
 				});
 			});
-		},
-		reset(): void {
-			if (!child || child.exitCode !== null || child.killed) return;
-			writeProtocolMessage(child.stdin, {type: 'reset', id: randomUUID()});
 		},
 		dispose(): void {
 			const current = child;

@@ -157,7 +157,7 @@ export default function App() {
 	}, [showStatusScreen]);
 
 	const finishCreate = async (session: CreateSession) => {
-		const lists = parsePromptLists(session.values, 2);
+		const lists = parsePromptLists(session.values);
 		if (!lists.ok) {
 			respond(lists.message);
 			setCreateSession(undefined);

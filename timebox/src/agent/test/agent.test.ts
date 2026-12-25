@@ -10,7 +10,6 @@ import {
 	createLlamaCppModel,
 	DEFAULT_LLM_BASE_URL,
 	DEFAULT_LLM_MODEL,
-	formatLlamaServeCommand,
 	resolveLlamaBinaryPath,
 	resolveLlamaInstallDir,
 	resolveLlamaServerConfig,
@@ -46,10 +45,6 @@ test('resolveLlamaInstallDir and resolveLlamaBinaryPath default to $HOME/llama.c
 	assert.equal(resolveLlamaBinaryPath({}, '/home/alice', 'win32'), '/home/alice/llama.cpp/build/bin/llama.exe');
 	assert.equal(resolveLlamaInstallDir({TIMEBOX_LLAMA_DIR: '/opt/llama///'}, '/home/alice'), '/opt/llama');
 	assert.equal(resolveLlamaBinaryPath({TIMEBOX_LLAMA_DIR: '/opt/llama'}, '/home/alice', 'linux'), '/opt/llama/llama');
-	assert.equal(
-		formatLlamaServeCommand({env: {TIMEBOX_LLAMA_DIR: '/opt/llama', TIMEBOX_LLM_BASE_URL: 'http://127.0.0.1:9931/v1'}, home: '/home/alice', platform: 'linux'}),
-		'/opt/llama/llama serve -hf unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL --jinja --host 0.0.0.0 --port 9931',
-	);
 });
 
 test('createLlamaCppModel configures ChatOpenAI for local Chat Completions endpoint', () => {

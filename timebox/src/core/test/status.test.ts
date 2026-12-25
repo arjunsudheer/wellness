@@ -5,20 +5,14 @@ import test from 'node:test';
 import {WorkflowStore} from '../workflow-store.js';
 import {expectValue, withTempDirectory, workflowInput} from './helpers.js';
 
-test('new workflows default is_run to false and preserve it across edits', async () => {
+test('new workflows default is_run to false and persist status updates', async () => {
 	await withTempDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		const created = expectValue(await store.create(workflowInput('Deep Work')));
 		assert.equal(created.is_run, false);
 		const marked = expectValue(await store.setRunStatus(created.name, true));
 		assert.equal(marked.is_run, true);
-		const updated = expectValue(await store.update(created.name, {
-			durationMinutes: 45,
-			apps: [],
-			webUrls: [],
-			files: [],
-		}));
-		assert.equal(updated.is_run, true);
+		assert.equal(expectValue(await store.read(created.name)).is_run, true);
 	});
 });
 

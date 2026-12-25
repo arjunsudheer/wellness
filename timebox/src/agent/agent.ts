@@ -31,8 +31,6 @@ export type TimeboxAgentOptions = {
 export type TimeboxAgent = {
 	/** Sends one user message through the ReAct agent and returns the assistant's reply. */
 	send: (message: string) => Promise<Result<string>>;
-	/** Clears conversation history for the current session. */
-	reset: () => void;
 	/** Releases underlying resources (such as a sandbox container process). */
 	dispose?: () => void;
 };
@@ -79,9 +77,6 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 				return failure(formatAgentError(error, modelConfig.baseUrl, modelConfig.model));
 			}
 		},
-		reset(): void {
-			history = [];
-		},
 	};
 }
 
@@ -116,7 +111,7 @@ function extractMessageText(content: BaseMessage['content']): string {
 function formatAgentError(error: unknown, baseUrl: string, model: string): string {
 	const raw = error instanceof Error ? error.message : String(error);
 	if (/ECONNREFUSED|fetch failed|Connection error|ENOTFOUND/i.test(raw)) {
-		return `Could not reach the local llama.cpp server at ${baseUrl} (model: ${model}). Start it with \`$HOME/llama.cpp/build/bin/llama serve\` (customize install dir with TIMEBOX_LLAMA_DIR or URL with TIMEBOX_LLM_BASE_URL).`;
+		return `Could not reach llama.cpp at ${baseUrl} (model: ${model}). Check TIMEBOX_LLAMA_DIR or TIMEBOX_LLM_BASE_URL.`;
 	}
 	if (/Recursion limit/i.test(raw)) {
 		return 'Agent stopped after too many tool steps. Please try a simpler or more specific request.';

@@ -14,7 +14,6 @@ import {failure, success, type Result} from './result.js';
 import {
 	validateWorkflow,
 	validateWorkflowInput,
-	validateWorkflowUpdateInput,
 	type Workflow,
 } from './workflow.js';
 
@@ -99,31 +98,6 @@ export class WorkflowStore {
 		} catch (error) {
 			return failure(isAlreadyExists(error) ? `Workflow '${workflow.name}' already exists.` : errorMessage(error));
 		}
-	}
-
-	/**
-	 * Updates editable fields while preserving the workflow's name.
-	 * @param name Exact normalized workflow name.
-	 * @param value Unknown input checked against the edit schema.
-	 * @returns The updated workflow, or a validation, lookup, or filesystem message.
-	 */
-	async update(name: string, value: unknown): Promise<Result<Workflow>> {
-		const current = await this.read(name);
-		if (!current.ok) return current;
-		const input = validateWorkflowUpdateInput(value);
-		if (!input.ok) return input;
-		const updated: Workflow = {
-			schema_version: 1,
-			name: current.value.name,
-			duration_minutes: input.value.durationMinutes,
-			apps: input.value.apps,
-			web_urls: input.value.webUrls,
-			files: input.value.files,
-			is_run: current.value.is_run,
-		};
-		const file = this.validateWorkflowPath(name);
-		if (!file.ok) return file;
-		return this.writeWorkflow(file.value, updated);
 	}
 
 	/**

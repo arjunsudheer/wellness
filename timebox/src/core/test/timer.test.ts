@@ -22,15 +22,11 @@ test('workflow clock suppresses a muted alert and announces the next threshold a
 	assert.equal(timer.getSnapshot().running, false);
 });
 
-test('workflow clock validates add-time and stop commands', async () => {
+test('workflow clock validates stop command', async () => {
 	const timer = new WorkflowClock();
-	assert.equal(timer.addTime(2).ok, false);
 	assert.equal(timer.stop().ok, false);
 	const waiting = timer.wait(workflow());
 	assert.equal(timer.getSnapshot().remainingSeconds, 1500);
-	assert.equal(timer.addTime(0).ok, false);
-	assert.equal(timer.addTime(2).ok, true);
-	assert.equal(timer.getSnapshot().remainingSeconds, 1620);
 	assert.equal(timer.stop().ok, true);
 	assert.equal((await waiting).ok, false);
 	assert.equal(timer.getSnapshot().running, false);

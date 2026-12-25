@@ -12,7 +12,6 @@ export {
 	DEFAULT_LLAMA_DIR_PARTS,
 	DEFAULT_LLM_BASE_URL,
 	DEFAULT_LLM_MODEL,
-	formatLlamaServeCommand,
 	resolveLlamaBinaryPath,
 	resolveLlamaInstallDir,
 	resolveLlamaServerConfig,

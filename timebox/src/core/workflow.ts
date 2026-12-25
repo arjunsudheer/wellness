@@ -18,8 +18,6 @@ export type WorkflowInput = {
 	files: string[];
 };
 
-export type WorkflowUpdateInput = Omit<WorkflowInput, 'name'>;
-
 export type WorkflowAction =
 	| {type: 'open_app'; app: string}
 	| {type: 'open_url'; url: string}
@@ -75,30 +73,6 @@ export function validateWorkflowInput(value: unknown): Result<WorkflowInput> {
 		webUrls: webUrls.value,
 		files: files.value,
 	});
-}
-
-/**
- * Validates editable fields; workflow names are intentionally excluded.
- * @param value Untrusted edit fields supplied by a prompt or tool call.
- * @returns Validated update fields, or a message for the first invalid field.
- */
-export function validateWorkflowUpdateInput(value: unknown): Result<WorkflowUpdateInput> {
-	if (!isRecord(value)) return failure('Workflow update input must be an object.');
-	const keysResult = validateAllowedKeys(
-		value,
-		['durationMinutes', 'apps', 'webUrls', 'files'],
-		'workflow update input',
-	);
-	if (!keysResult.ok) return keysResult;
-	const duration = validateDuration(value['durationMinutes']);
-	if (!duration.ok) return duration;
-	const apps = validateStringList(value['apps'], 'apps');
-	if (!apps.ok) return apps;
-	const webUrls = validateStringList(value['webUrls'], 'web URLs');
-	if (!webUrls.ok) return webUrls;
-	const files = validateStringList(value['files'], 'files');
-	if (!files.ok) return files;
-	return success({durationMinutes: duration.value, apps: apps.value, webUrls: webUrls.value, files: files.value});
 }
 
 /**

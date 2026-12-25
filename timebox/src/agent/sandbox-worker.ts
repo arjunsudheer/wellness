@@ -44,12 +44,6 @@ function runSandboxWorker(): void {
 			return;
 		}
 
-		if (message.type === 'reset') {
-			agent.reset();
-			writeProtocolMessage(process.stdout, {type: 'reset_done', id: message.id});
-			return;
-		}
-
 		void agent.send(message.message).then(result => {
 			writeProtocolMessage(process.stdout, {
 				type: 'response',

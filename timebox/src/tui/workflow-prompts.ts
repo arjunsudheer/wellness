@@ -40,20 +40,18 @@ export function validateCreatePromptAnswer(
 }
 
 /**
- * Parses the three optional list answers saved at the selected offset.
- * @param values Raw validated prompt answers.
- * @param startIndex Index of the apps answer in `values`.
+ * Parses the optional apps, URLs, and files answers collected during `/create`.
+ * @param values Raw validated `/create` prompt answers (name, minutes, apps, web URLs, files).
  * @returns Parsed apps, URLs, and files, or the first parsing message.
  */
 export function parsePromptLists(
 	values: string[],
-	startIndex: number,
 ): Result<{apps: string[]; webUrls: string[]; files: string[]}> {
-	const apps = parseSpaceDelimitedList(values[startIndex] ?? '');
+	const apps = parseSpaceDelimitedList(values[2] ?? '');
 	if (!apps.ok) return apps;
-	const webUrls = parseSpaceDelimitedList(values[startIndex + 1] ?? '');
+	const webUrls = parseSpaceDelimitedList(values[3] ?? '');
 	if (!webUrls.ok) return webUrls;
-	const files = parseSpaceDelimitedList(values[startIndex + 2] ?? '');
+	const files = parseSpaceDelimitedList(values[4] ?? '');
 	if (!files.ok) return files;
 	return success({
 		apps: apps.value,
