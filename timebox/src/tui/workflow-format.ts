@@ -1,5 +1,10 @@
 import type {Workflow} from '../core/workflow.js';
 
+export const STATUS_SECTION_TITLES: ReadonlySet<string> = new Set([
+	'Run today:',
+	'Not run yet:',
+]);
+
 /**
  * Formats a workflow as a readable heading, time limit, and item lists.
  * @param workflow Workflow to display.
@@ -13,6 +18,40 @@ export function formatWorkflow(workflow: Workflow): string {
 		`Apps: ${formatList(workflow.apps)}`,
 		`Web URLs: ${formatList(workflow.web_urls)}`,
 		`Files: ${formatList(workflow.files)}`,
+	].join('\n');
+}
+
+/** Formats workflows grouped by whether they have been run today. */
+export function formatStatus(workflows: Workflow[]): string {
+	const runToday = workflows
+		.filter(workflow => workflow.is_run)
+		.map(workflow => `- ${workflow.name}`);
+	const notRun = workflows
+		.filter(workflow => !workflow.is_run)
+		.map(workflow => `- ${workflow.name}`);
+	return [
+		'Run today:',
+		...(runToday.length ? runToday : ['(none)']),
+		'',
+		'Not run yet:',
+		...(notRun.length ? notRun : ['(none)']),
+	].join('\n');
+}
+
+/** Formats all workflows with full details grouped by whether they have been run today. */
+export function formatWorkflowList(workflows: Workflow[]): string {
+	const runToday = workflows
+		.filter(workflow => workflow.is_run)
+		.map(workflow => formatWorkflow(workflow));
+	const notRun = workflows
+		.filter(workflow => !workflow.is_run)
+		.map(workflow => formatWorkflow(workflow));
+	return [
+		'Run today:',
+		...(runToday.length ? [runToday.join('\n\n')] : ['(none)']),
+		'',
+		'Not run yet:',
+		...(notRun.length ? [notRun.join('\n\n')] : ['(none)']),
 	].join('\n');
 }
 

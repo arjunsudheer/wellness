@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildDivider, buildTranscriptLines, computeScrollbar, formatMinutes, formatStatus, formatWorkflowList, helpText, wrapMessage} from '../app.js';
+import {helpText} from '../commands.js';
+import {buildDivider, buildTranscriptLines, computeScrollbar, wrapMessage} from '../message-box.js';
+import {formatMinutes} from '../status-bar.js';
+import {formatStatus, formatWorkflowList} from '../workflow-format.js';
 import {workflow} from '../../core/test/helpers.js';
 
 test('formatMinutes rounds up to whole minutes without seconds', () => {
