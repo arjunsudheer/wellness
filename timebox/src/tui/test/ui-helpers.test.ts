@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {buildDivider, computeScrollbar, formatMinutes, formatStatus, helpText, wrapMessage} from '../app.js';
+import {buildDivider, computeScrollbar, formatAgentEvent, formatMinutes, formatStatus, helpText, wrapMessage} from '../app.js';
 import {workflow} from '../../core/test/helpers.js';
 
 test('formatMinutes rounds up to whole minutes without seconds', () => {
@@ -74,4 +74,16 @@ test('formatStatus groups workflows by whether they have been run today', () => 
 		'Not run yet:',
 		'- deep-work',
 	].join('\n'));
+});
+
+test('formatAgentEvent describes state changes clearly for the TUI transcript', () => {
+	assert.equal(formatAgentEvent({type: 'created', workflow: workflow({name: 'study', duration_minutes: 1})}), 'Workflow created: study (1 minute)');
+	assert.equal(formatAgentEvent({type: 'updated', workflow: workflow({name: 'study'})}), 'Workflow updated: study');
+	assert.equal(formatAgentEvent({type: 'deleted', name: 'study'}), 'Workflow deleted: study');
+	assert.equal(formatAgentEvent({type: 'run_status_changed', workflow: workflow({name: 'study', is_run: true})}), 'Marked study as complete for today.');
+	assert.equal(formatAgentEvent({type: 'started', workflow: workflow({name: 'study'})}), 'Starting study.');
+	assert.equal(formatAgentEvent({type: 'time_added', minutes: 10, snapshot: {workflow: 'study', remainingSeconds: 600, muted: false, running: true}}), 'Added 10 minutes.');
+	assert.equal(formatAgentEvent({type: 'muted', snapshot: {workflow: 'study', remainingSeconds: 600, muted: true, running: true}}), 'Timer reminders muted.');
+	assert.equal(formatAgentEvent({type: 'unmuted', snapshot: {workflow: 'study', remainingSeconds: 600, muted: false, running: true}}), 'Timer reminders unmuted.');
+	assert.equal(formatAgentEvent({type: 'stopped', snapshot: {workflow: '', remainingSeconds: 0, muted: false, running: false}}), 'Stopping the current workflow.');
 });

@@ -14,14 +14,18 @@
 		"build": "tsc",
 		"dev": "tsc --watch",
 		"start": "node dist/tui/cli.js",
-		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/tui/test/*.test.js"
+		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/agent/test/*.test.js dist-test/tui/test/*.test.js"
 	},
 	"files": [
 		"dist"
 	],
 	"dependencies": {
+		"@langchain/core": "^1.5.7",
+		"@langchain/openai": "^1.9.1",
 		"ink": "^8.0.0",
-		"react": "^19.3.1"
+		"langchain": "^1.6.14",
+		"react": "^19.3.1",
+		"zod": "^4.6.7"
 	},
 	"devDependencies": {
 		"@sindresorhus/tsconfig": "^9.0.0",

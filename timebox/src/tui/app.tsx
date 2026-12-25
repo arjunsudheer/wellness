@@ -3,9 +3,10 @@ import path from 'node:path';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useApp, useInput} from 'ink';
 import {parseSpaceDelimitedList, runWorkflow, SystemActionExecutor, WorkflowClock, WorkflowStore, type TimerSnapshot, type Workflow} from '../core/index.js';
+import {createLlamaServeManager, createSandboxedTimeboxAgent, type WorkflowAgentEvent, type WorkflowAgentHost} from '../agent/index.js';
 import {formatWorkflow} from './workflow-format.js';
 import {validatePromptAnswer} from './workflow-prompts.js';
-import {success, type Result} from '../core/result.js';
+import {failure, success, type Result} from '../core/result.js';
 
 type Message = {id: number; role: 'you' | 'timebox'; text: string; boldLines?: ReadonlySet<string>};
 type PromptSession = {kind: 'create' | 'edit' | 'confirm-complete'; name?: string; values: string[]; index: number};
@@ -30,10 +31,15 @@ export default function App() {
 	const [scrollOffset, setScrollOffset] = useState(0);
 	const [prompt, setPrompt] = useState<PromptSession>();
 	const [runningWorkflowName, setRunningWorkflowName] = useState('');
+	const [agentBusy, setAgentBusy] = useState(false);
 	const [timerSnapshot, setTimerSnapshot] = useState<TimerSnapshot>({workflow: '', remainingSeconds: 0, muted: false, running: false});
 	const nextId = useRef(1);
+	const runningWorkflowRef = useRef('');
+	const agentBusyRef = useRef(false);
+	const mountedRef = useRef(true);
 	const timer = useMemo(() => new WorkflowClock(
 		text => {
+			if (!mountedRef.current) return;
 			setMessages(previous => [...previous, {id: nextId.current++, role: 'timebox', text}]);
 			setScrollOffset(0);
 		},
@@ -43,6 +49,13 @@ export default function App() {
 		return new WorkflowStore(directory);
 	}, []);
 	const actions = useMemo(() => new SystemActionExecutor(), []);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		const resize = () => setSize({columns: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24});
@@ -88,14 +101,130 @@ export default function App() {
 
 	const syncTimerSnapshot = () => {
 		const snapshot = timer.getSnapshot();
-		setTimerSnapshot(previous => (snapshot.running || !runningWorkflowName ? snapshot : {...previous, muted: snapshot.muted}));
+		setTimerSnapshot(previous => (snapshot.running || !runningWorkflowRef.current ? snapshot : {...previous, muted: snapshot.muted}));
 	};
 
 	const addMessage = (role: Message['role'], text: string, boldLines?: ReadonlySet<string>) => {
+		if (!mountedRef.current) return;
 		setMessages(previous => [...previous, {id: nextId.current++, role, text, ...(boldLines ? {boldLines} : {})}]);
 		setScrollOffset(0);
 	};
 	const respond = (text: string, boldLines?: ReadonlySet<string>) => addMessage('timebox', text, boldLines);
+
+	/**
+	 * Starts a saved workflow, launches its items, and keeps timer UI state synchronized.
+	 * Shared by `/run` and the LangChain agent's `run_workflow` tool.
+	 */
+	const startWorkflow = async (name: string): Promise<Result<Workflow>> => {
+		if (timer.getSnapshot().running || runningWorkflowRef.current) {
+			return failure('A workflow is already running.');
+		}
+		const found = await store.read(name);
+		if (!found.ok) return found;
+		const workflow = found.value;
+		runningWorkflowRef.current = workflow.name;
+		if (mountedRef.current) {
+			setRunningWorkflowName(workflow.name);
+			setTimerSnapshot({...timer.getSnapshot(), workflow: workflow.name, remainingSeconds: workflow.duration_minutes * 60, running: true});
+		}
+		void runWorkflow(
+			workflow,
+			action => actions.execute(action),
+			current => timer.wait(current),
+		).then(async result => {
+			if (!mountedRef.current) return;
+			setTimerSnapshot(timer.getSnapshot());
+			if (result.ok) {
+				const updated = await store.setRunStatus(workflow.name, true);
+				respond(updated.ok
+					? `Timer finished for ${workflow.name}. Marked as complete for today.`
+					: `Timer finished for ${workflow.name}, but couldn't save status: ${updated.message}`);
+			} else if (result.message === 'Workflow stopped by user.') {
+				setPrompt({kind: 'confirm-complete', name: workflow.name, values: [], index: 0});
+				respond(`Stopped ${workflow.name}. Mark it as complete for today? (y/n)`);
+			} else {
+				respond(result.message);
+			}
+		}).finally(() => {
+			runningWorkflowRef.current = '';
+			if (mountedRef.current) setRunningWorkflowName('');
+		});
+		return success(workflow);
+	};
+
+	const addWorkflowTime = (minutes: number): Result<TimerSnapshot> => {
+		const added = timer.addTime(minutes);
+		const snapshot = timer.getSnapshot();
+		if (mountedRef.current) setTimerSnapshot(snapshot);
+		return added.ok ? success(snapshot) : added;
+	};
+
+	const muteTimer = (): TimerSnapshot => {
+		timer.mute();
+		if (mountedRef.current) syncTimerSnapshot();
+		return timer.getSnapshot();
+	};
+
+	const unmuteTimer = (): TimerSnapshot => {
+		timer.unmute();
+		if (mountedRef.current) syncTimerSnapshot();
+		return timer.getSnapshot();
+	};
+
+	const stopActiveWorkflow = (): Result<TimerSnapshot> => {
+		const stopped = timer.stop();
+		const snapshot = timer.getSnapshot();
+		if (mountedRef.current) setTimerSnapshot(snapshot);
+		return stopped.ok ? success(snapshot) : stopped;
+	};
+
+	const currentAgentHost: WorkflowAgentHost = {
+		store,
+		startWorkflow,
+		addTime: addWorkflowTime,
+		muteTimer,
+		unmuteTimer,
+		stopWorkflow: stopActiveWorkflow,
+		getTimerSnapshot: () => timer.getSnapshot(),
+		onEvent: event => {
+			if (!mountedRef.current) return;
+			if (event.type === 'run_status_changed') {
+				setPrompt(current => (current?.kind === 'confirm-complete' && current.name === event.workflow.name ? undefined : current));
+			}
+			respond(formatAgentEvent(event));
+		},
+	};
+	const agentHostRef = useRef<WorkflowAgentHost>(currentAgentHost);
+	agentHostRef.current = currentAgentHost;
+
+	const llamaServer = useMemo(() => createLlamaServeManager(), []);
+
+	const agent = useMemo(() => createSandboxedTimeboxAgent({
+		host: {
+			store,
+			startWorkflow: name => agentHostRef.current.startWorkflow(name),
+			addTime: minutes => agentHostRef.current.addTime(minutes),
+			muteTimer: () => agentHostRef.current.muteTimer(),
+			unmuteTimer: () => agentHostRef.current.unmuteTimer(),
+			stopWorkflow: () => agentHostRef.current.stopWorkflow(),
+			getTimerSnapshot: () => agentHostRef.current.getTimerSnapshot(),
+			onEvent: event => agentHostRef.current.onEvent?.(event),
+		},
+	}), [store]);
+
+	useEffect(() => {
+		let active = true;
+		void llamaServer.ensureReady().then(result => {
+			// Skip printing here if a submitted message is already awaiting ensureReady() and will report it.
+			if (!active || result.ok || agentBusyRef.current) return;
+			respond(result.message);
+		});
+		return () => {
+			active = false;
+			agent.dispose?.();
+			llamaServer.stop();
+		};
+	}, [agent, llamaServer]);
 
 	/**
 	 * Persists a fully collected create or edit prompt session.
@@ -190,7 +319,24 @@ export default function App() {
 		addMessage('you', command);
 
 		if (!command.startsWith('/')) {
-			respond('Message sent to agent');
+			if (agentBusyRef.current) {
+				respond('Still waiting on the agent response.');
+				return;
+			}
+			agentBusyRef.current = true;
+			setAgentBusy(true);
+			try {
+				const ready = await llamaServer.ensureReady();
+				if (!ready.ok) {
+					respond(ready.message);
+					return;
+				}
+				const result = await agent.send(command);
+				respond(result.ok ? result.value : result.message);
+			} finally {
+				agentBusyRef.current = false;
+				if (mountedRef.current) setAgentBusy(false);
+			}
 			return;
 		}
 
@@ -276,49 +422,16 @@ export default function App() {
 						respond('Usage: /run <workflow-name>');
 						break;
 					}
-					if (timerSnapshot.running || runningWorkflowName) {
-						respond('A workflow is already running.');
-						break;
-					}
-					const found = await store.read(workflowName);
-					if (!found.ok) {
-						respond(found.message);
-						break;
-					}
-					const workflow = found.value;
-					setRunningWorkflowName(workflow.name);
-				setTimerSnapshot({...timer.getSnapshot(), workflow: workflow.name, remainingSeconds: workflow.duration_minutes * 60, running: true});
-					respond(`Starting ${workflow.name}.`);
-				void runWorkflow(
-					workflow,
-					action => actions.execute(action),
-					current => timer.wait(current),
-				).then(async result => {
-					setTimerSnapshot(timer.getSnapshot());
-					if (result.ok) {
-						const updated = await store.setRunStatus(workflow.name, true);
-						respond(updated.ok
-							? `Timer finished for ${workflow.name}. Marked as complete for today.`
-							: `Timer finished for ${workflow.name}, but couldn't save status: ${updated.message}`);
-					} else if (result.message === 'Workflow stopped by user.') {
-						setPrompt({kind: 'confirm-complete', name: workflow.name, values: [], index: 0});
-						respond(`Stopped ${workflow.name}. Mark it as complete for today? (y/n)`);
-					} else {
-						respond(result.message);
-					}
-				}).finally(() => {
-					setRunningWorkflowName('');
-				});
+					const started = await startWorkflow(workflowName);
+					respond(started.ok ? `Starting ${started.value.name}.` : started.message);
 					break;
 				}
 				case 'mute':
-					timer.mute();
-					syncTimerSnapshot();
+					muteTimer();
 					respond('Timer reminders muted.');
 					break;
 				case 'unmute':
-					timer.unmute();
-					syncTimerSnapshot();
+					unmuteTimer();
 					respond('Timer reminders unmuted.');
 					break;
 				case 'add': {
@@ -327,15 +440,13 @@ export default function App() {
 						respond('Usage: /add <positive minutes>');
 						break;
 					}
-					const added = timer.addTime(minutes);
-					setTimerSnapshot(timer.getSnapshot());
+					const added = addWorkflowTime(minutes);
 					respond(added.ok ? `Added ${minutes} minute${minutes === 1 ? '' : 's'}.` : added.message);
 					break;
 				}
 				case 'stop': {
-					const stopped = timer.stop();
+					const stopped = stopActiveWorkflow();
 					respond(stopped.ok ? 'Stopping the current workflow.' : stopped.message);
-					setTimerSnapshot(timer.getSnapshot());
 					break;
 				}
 				case 'quit':
@@ -423,11 +534,12 @@ export default function App() {
 			<Box paddingX={1} height={1} overflow="hidden"><Text color="gray">{buildDivider(size.columns, maxScroll, clampedScrollOffset)}</Text></Box>
 			<Box paddingX={1} justifyContent="space-between">
 				<Text>WORKFLOW <Text color={workflowStatus === 'idle' ? 'gray' : 'cyan'}>{workflowStatus}</Text></Text>
+				{agentBusy && <Text>AGENT <Text color="magenta">thinking</Text></Text>}
 				<Text>TIME <Text color="yellow">{timerSnapshot.running ? formatMinutes(timerSnapshot.remainingSeconds) : '--'}</Text></Text>
 				<Text>ALERTS <Text color={timerSnapshot.muted ? 'red' : 'green'}>{timerSnapshot.muted ? 'muted' : 'on'}</Text></Text>
 			</Box>
 			<Box borderStyle="round" borderColor="gray" paddingX={1} height={3}>
-				<Text color="green" bold>› </Text><Text {...(input ? {} : {color: 'gray'})} wrap="truncate">{input || (prompt ? `Answer: ${promptLabels(prompt)[prompt.index]}` : 'Message or /command')}</Text><Text color="gray">▌</Text>
+				<Text color="green" bold>› </Text><Text {...(input ? {} : {color: 'gray'})} wrap="truncate">{input || (prompt ? `Answer: ${promptLabels(prompt)[prompt.index]}` : agentBusy ? 'Agent is thinking...' : 'Message or /command')}</Text><Text color="gray">▌</Text>
 			</Box>
 		</Box>
 	);
@@ -603,6 +715,30 @@ export function helpText(): string {
  */
 function quoteIfNeeded(value: string): string {
 	return /\s/.test(value) ? `"${value.replaceAll('"', '\\"')}"` : value;
+}
+
+/** Formats a state-changing event emitted by the LangChain agent for the TUI transcript. */
+export function formatAgentEvent(event: WorkflowAgentEvent): string {
+	switch (event.type) {
+		case 'created':
+			return `Workflow created: ${event.workflow.name} (${event.workflow.duration_minutes} minute${event.workflow.duration_minutes === 1 ? '' : 's'})`;
+		case 'updated':
+			return `Workflow updated: ${event.workflow.name}`;
+		case 'deleted':
+			return `Workflow deleted: ${event.name}`;
+		case 'run_status_changed':
+			return `Marked ${event.workflow.name} as ${event.workflow.is_run ? 'complete' : 'not run'} for today.`;
+		case 'started':
+			return `Starting ${event.workflow.name}.`;
+		case 'time_added':
+			return `Added ${event.minutes} minute${event.minutes === 1 ? '' : 's'}.`;
+		case 'muted':
+			return 'Timer reminders muted.';
+		case 'unmuted':
+			return 'Timer reminders unmuted.';
+		case 'stopped':
+			return 'Stopping the current workflow.';
+	}
 }
 
 /**

@@ -5,7 +5,9 @@ Timebox stores each workflow in a validated JSON file with a duration, lists of 
 ## Requirements
 
 - Node.js 24.15.0 or newer
+- Docker (required by `install.sh` and the sandboxed agent)
 - Active `systemd` user session (required by `install.sh` for the daily reset timer)
+- `llama.cpp` installed (default: `$HOME/llama.cpp/build/bin`, overridable with `TIMEBOX_LLAMA_DIR`) or an accessible `llama serve` endpoint
 
 ## Build, test, and run
 
@@ -23,13 +25,13 @@ npm start
 ./install.sh
 ```
 
-`install.sh` builds Timebox, installs the `timebox` command into `~/.local/bin`, adds `~/.local/bin` to your shell `PATH` (Bash or Zsh), and enables the `timebox-reset.timer` systemd user timer to reset every workflow's `is_run` flag to `false` daily at midnight.
+`install.sh` builds Timebox, builds the `timebox-agent:latest` Docker sandbox image (override with `TIMEBOX_AGENT_IMAGE`), pre-downloads and verifies the Gemma 4 E2B model via `llama serve` (when `TIMEBOX_LLM_BASE_URL` is local and `llama` is found under `TIMEBOX_LLAMA_DIR` / `$HOME/llama.cpp/build/bin`), installs the `timebox` command into `~/.local/bin`, updates your shell startup block (Bash or Zsh) with `PATH` and any custom agent env vars (`TIMEBOX_AGENT_IMAGE`, `TIMEBOX_LLAMA_DIR`, `TIMEBOX_LLM_BASE_URL`, `TIMEBOX_LLM_MODEL`, `TIMEBOX_LLM_TEMPERATURE`), and enables the `timebox-reset.timer` systemd user timer to reset every workflow's `is_run` flag to `false` daily at midnight. Running `timebox` automatically starts `llama serve` with Gemma 4 E2B on the host and stops it when you exit.
 
 ```sh
 ./uninstall.sh
 ```
 
-`uninstall.sh` stops and removes the systemd timer, uninstalls the `timebox` binary, strips the `PATH` block from `~/.bashrc` / `~/.zshrc`, and deletes `dist/` and `dist-test/`. Saved workflows are kept unless you pass `--purge`.
+`uninstall.sh` stops and removes the systemd timer, stops any running sandbox containers and removes the agent Docker image, uninstalls the `timebox` binary, strips the installer block from `~/.bashrc` / `~/.zshrc`, and deletes `dist/` and `dist-test/`. Saved workflows are kept unless you pass `--purge`. Your `llama.cpp` installation and downloaded models are left untouched.
 
 ## Using Timebox
 
@@ -79,4 +81,26 @@ Workflows are stored under `~/.timebox/workflows`. Set `TIMEBOX_DATA_DIR` to use
 }
 ```
 
-`src/core` contains the workflow model, store, runner, daily reset entrypoint (`reset-status.ts`), and tests—ready to be imported directly by the TUI or LangChain agent tools. `src/tui` contains the Ink interface and display helpers.
+`src/core` contains the workflow model, store, runner, daily reset entrypoint (`reset-status.ts`), and tests—ready to be imported directly by the TUI or LangChain agent tools. `src/agent` contains the official LangChain JS ReAct agent (`createAgent`), workflow tools, and local `llama.cpp` model setup. `src/tui` contains the Ink interface and display helpers.
+
+## Running the sandboxed local agent (Gemma 4 E2B via llama.cpp + Docker)
+
+Messages typed without a leading `/` are sent to the LangChain JS ReAct agent running inside a hardened Docker container (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, no host volume mounts). The container cannot access `~/.timebox/workflows` or host apps directly. Instead, it forwards allowlisted tool calls (`list`, `status`, `show`, `create`, `edit`, `delete`, `run`, `add`, `mute`, `unmute`, `stop`, and marking completion status) over stdin/stdout JSON RPC to the TUI process, which executes them in user space against the real workflow store, timer, and status bar.
+
+1. Build the agent sandbox image from `timebox/`:
+
+```sh
+docker build -f Dockerfile.agent -t timebox-agent:latest .
+```
+
+2. Run `timebox` (or `npm start`). Timebox automatically starts `llama serve` with Gemma 4 E2B from `$HOME/llama.cpp/build/bin/llama` (with `--jinja --host 0.0.0.0 --port 9931`) in the background, reuses an already-running server if one is healthy, and stops the managed process when you exit. The Docker sandbox container starts lazily on the first non-`/` message and stops on exit.
+
+If `llama` is installed elsewhere (for example `~/.llama-app`), set `TIMEBOX_LLAMA_DIR` to that directory. If `TIMEBOX_LLM_BASE_URL` points to a non-loopback remote server, Timebox skips launching a local `llama serve` process.
+
+Optional environment variables:
+- `TIMEBOX_LLAMA_DIR` — directory containing the `llama` binary (default: `$HOME/llama.cpp/build/bin`)
+- `TIMEBOX_AGENT_IMAGE` — Docker image tag for the sandbox worker (default: `timebox-agent:latest`)
+- `TIMEBOX_LLM_BASE_URL` — OpenAI-compatible server URL (default: `http://127.0.0.1:9931/v1`; loopback URLs are rewritten to `host.docker.internal` inside the container)
+- `TIMEBOX_LLM_MODEL` — model name sent to `llama serve` (default: `gemma-4-e2b`)
+- `TIMEBOX_LLM_API_KEY` — optional API key (default: `not-needed`)
+- `TIMEBOX_LLM_TEMPERATURE` — sampling temperature (default: `0`)
