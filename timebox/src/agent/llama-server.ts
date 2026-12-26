@@ -1,10 +1,12 @@
 import {spawn, type ChildProcess} from 'node:child_process';
 import process from 'node:process';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {failure, success, type Result} from '../core/result.js';
 import {
 	DEFAULT_GEMMA_HF_REPO,
 	resolveLlamaBinaryPath,
 	resolveLlamaServerConfig,
+	trimTrailingSeparators,
 } from './model.js';
 
 const DEFAULT_SERVE_HOST = '0.0.0.0';
@@ -35,15 +37,6 @@ export type LlamaServeManager = {
 	*/
 	stop: () => void;
 };
-
-function trimTrailingSlashes(value: string): string {
-	let end = value.length;
-	while (end > 0 && value[end - 1] === '/') {
-		end -= 1;
-	}
-
-	return value.slice(0, end);
-}
 
 /**
 Checks whether a URL targets the local loopback interface.
@@ -119,7 +112,7 @@ async function isServerHealthy(
 export function createLlamaServeManager(
 	options: LlamaServeOptions = {},
 ): LlamaServeManager {
-	const baseUrl = trimTrailingSlashes(
+	const baseUrl = trimTrailingSeparators(
 		options.baseUrl ?? resolveLlamaServerConfig().baseUrl,
 	);
 	const binaryPath = options.binaryPath ?? resolveLlamaBinaryPath();
@@ -133,10 +126,8 @@ export function createLlamaServeManager(
 
 	let child: ChildProcess | undefined;
 	let outputBuffer = '';
-	let spawnError: string | undefined;
-	let exitReason: string | undefined;
 	let readyPromise: Promise<Result<void>> | undefined;
-	let isStopped = false;
+	let startupController: AbortController | undefined;
 
 	const stopManagedProcess = () => {
 		const current = child;
@@ -162,13 +153,9 @@ export function createLlamaServeManager(
 		return trimmed.length > 0 ? ` (${trimmed})` : '';
 	};
 
-	const isCancelled = () => isStopped;
-	const getSpawnError = () => spawnError;
-	const getExitReason = () => exitReason;
-
-	const startAndWait = async (): Promise<Result<void>> => {
-		if (isStopped) {
-			return failure('llama.cpp server manager has been stopped.');
+	const startAndWait = async (signal: AbortSignal): Promise<Result<void>> => {
+		if (signal.aborted) {
+			return failure('llama.cpp startup was cancelled.');
 		}
 
 		if (
@@ -178,9 +165,12 @@ export function createLlamaServeManager(
 			return success(undefined);
 		}
 
+		if (signal.aborted) {
+			return failure('llama.cpp startup was cancelled.');
+		}
+
 		outputBuffer = '';
-		spawnError = undefined;
-		exitReason = undefined;
+		const attempt: {spawnError?: string; exitReason?: string} = {};
 
 		const arguments_ = buildLlamaServeArgs({
 			baseUrl,
@@ -206,7 +196,7 @@ export function createLlamaServeManager(
 		spawned.stderr?.on('data', appendOutput);
 
 		spawned.once('error', error => {
-			spawnError = `Could not start llama.cpp at ${binaryPath}: ${error.message}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`;
+			attempt.spawnError = `Could not start llama.cpp at ${binaryPath}: ${error.message}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`;
 			if (child !== spawned) {
 				return;
 			}
@@ -215,11 +205,11 @@ export function createLlamaServeManager(
 			process.off('exit', onProcessExit);
 		});
 
-		spawned.once('exit', (code, signal) => {
-			exitReason =
-				signal === null
+		spawned.once('exit', (code, exitSignal) => {
+			attempt.exitReason =
+				exitSignal === null
 					? `exit code ${String(code ?? 'unknown')}`
-					: `signal ${signal}`;
+					: `signal ${exitSignal}`;
 			if (child !== spawned) {
 				return;
 			}
@@ -229,16 +219,14 @@ export function createLlamaServeManager(
 		});
 
 		const deadline = Date.now() + startupTimeoutMs;
-		while (!isCancelled() && Date.now() < deadline) {
-			const currentSpawnError = getSpawnError();
-			if (currentSpawnError !== undefined) {
-				return failure(currentSpawnError);
+		while (!signal.aborted && Date.now() < deadline) {
+			if (attempt.spawnError !== undefined) {
+				return failure(attempt.spawnError);
 			}
 
-			const currentExitReason = getExitReason();
-			if (currentExitReason !== undefined) {
+			if (attempt.exitReason !== undefined) {
 				return failure(
-					`llama.cpp exited unexpectedly (${currentExitReason})${formatDetail()}.`,
+					`llama.cpp exited unexpectedly (${attempt.exitReason})${formatDetail()}.`,
 				);
 			}
 
@@ -247,16 +235,23 @@ export function createLlamaServeManager(
 				return success(undefined);
 			}
 
-			// eslint-disable-next-line no-await-in-loop -- Delay between sequential health-check polls.
-			await sleep(pollIntervalMs);
+			try {
+				// eslint-disable-next-line no-await-in-loop -- Delay between sequential health-check polls.
+				await sleep(pollIntervalMs, undefined, {signal});
+			} catch {
+				return failure('llama.cpp startup was cancelled.');
+			}
 		}
 
-		if (isCancelled()) {
+		if (signal.aborted) {
 			return failure('llama.cpp startup was cancelled.');
 		}
 
-		stopManagedProcess();
-		process.off('exit', onProcessExit);
+		if (child === spawned) {
+			stopManagedProcess();
+			process.off('exit', onProcessExit);
+		}
+
 		return failure(
 			`Timed out waiting for llama.cpp at ${baseUrl} after ${Math.round(startupTimeoutMs / 1000)}s${formatDetail()}.`,
 		);
@@ -281,29 +276,27 @@ export function createLlamaServeManager(
 				readyPromise = undefined;
 			}
 
-			isStopped = false;
-			readyPromise = startAndWait();
-			const result = await readyPromise;
-			if (!result.ok) {
+			const controller = new AbortController();
+			startupController = controller;
+			const currentPromise = startAndWait(controller.signal);
+			readyPromise = currentPromise;
+			const result = await currentPromise;
+			if (startupController === controller) {
+				startupController = undefined;
+			}
+
+			if (readyPromise === currentPromise && !result.ok) {
 				readyPromise = undefined;
 			}
 
 			return result;
 		},
 		stop(): void {
-			isStopped = true;
+			startupController?.abort();
+			startupController = undefined;
 			readyPromise = undefined;
 			process.off('exit', onProcessExit);
 			stopManagedProcess();
 		},
 	};
-}
-
-/**
-Delays polling between health checks.
-*/
-async function sleep(milliseconds: number): Promise<void> {
-	return new Promise(resolve => {
-		setTimeout(resolve, milliseconds);
-	});
 }

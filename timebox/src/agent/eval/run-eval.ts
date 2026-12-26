@@ -11,9 +11,7 @@ try {
 		const summary = await runTimeboxEval();
 		for (const result of summary.results) {
 			const badge = result.passed ? 'PASS' : 'FAIL';
-			console.log(
-				`[${badge}] ${result.step} (${result.durationMs}ms) events=[${result.events.join(', ')}]`,
-			);
+			console.log(`[${badge}] ${result.step} (${result.durationMs}ms)`);
 			if (
 				!result.passed &&
 				result.error !== undefined &&

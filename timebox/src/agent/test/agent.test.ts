@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {FakeToolCallingModel} from 'langchain';
+import {AIMessage, FakeToolCallingModel, type BaseMessage} from 'langchain';
+import {BaseChatModel} from '@langchain/core/language_models/chat_models';
+import type {ChatResult} from '@langchain/core/outputs';
 import {failure, success} from '../../core/result.js';
 import type {TimerSnapshot} from '../../core/index.js';
 import {WorkflowStore} from '../../core/workflow-store.js';
@@ -15,7 +17,6 @@ import {
 	resolveLlamaInstallDir as resolveLlamaInstallDirectory,
 	resolveLlamaServerConfig,
 } from '../model.js';
-import type {WorkflowAgentEvent} from '../tools.js';
 
 void test('resolveLlamaServerConfig defaults to local llama.cpp Gemma 4 E2B and honors env overrides', () => {
 	assert.deepEqual(resolveLlamaServerConfig({}), {
@@ -93,10 +94,9 @@ void test('createLlamaCppModel configures ChatOpenAI for local Chat Completions 
 	assert.equal(model.clientConfig.baseURL, 'http://127.0.0.1:9931/v1');
 });
 
-void test('createTimeboxAgent executes tool calls through LangChain ReAct loop and emits events', async () => {
+void test('createTimeboxAgent executes tool calls through LangChain ReAct loop', async () => {
 	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
-		const events: WorkflowAgentEvent[] = [];
 		const snapshot: TimerSnapshot = {
 			workflow: '',
 			remainingSeconds: 0,
@@ -142,9 +142,6 @@ void test('createTimeboxAgent executes tool calls through LangChain ReAct loop a
 				setAlertsEnabled: enabled => ({...snapshot, muted: !enabled}),
 				stopWorkflow: () => failure('No workflow is running.'),
 				getTimerSnapshot: () => ({...snapshot}),
-				onEvent(event) {
-					events.push(event);
-				},
 			},
 		});
 
@@ -161,9 +158,132 @@ void test('createTimeboxAgent executes tool calls through LangChain ReAct loop a
 		);
 		assert.equal(snapshot.running, true);
 		assert.equal(snapshot.workflow, 'study-session');
-		assert.deepEqual(
-			events.map(event => event.type),
-			['created', 'started'],
+	});
+});
+
+class RecordingChatModel extends BaseChatModel {
+	private readonly handler: (messages: BaseMessage[]) => Promise<ChatResult>;
+	readonly calls: BaseMessage[][] = [];
+
+	constructor(handler: (messages: BaseMessage[]) => Promise<ChatResult>) {
+		super({});
+		this.handler = handler;
+	}
+
+	// eslint-disable-next-line unicorn/prefer-private-class-fields
+	_llmType(): string {
+		return 'recording-test';
+	}
+
+	override bindTools() {
+		return this;
+	}
+
+	// eslint-disable-next-line unicorn/prefer-private-class-fields
+	async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+		this.calls.push([...messages]);
+		return this.handler(messages);
+	}
+}
+
+void test('createTimeboxAgent enforces maxModelCallsPerRun via middleware and avoids llama.cpp errors for custom models', async () => {
+	await withTemporaryDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		const baseHost = {
+			store,
+			startWorkflow: async () => failure('unused'),
+			setAlertsEnabled: (isEnabled: boolean) => ({
+				workflow: '',
+				remainingSeconds: 0,
+				muted: !isEnabled,
+				running: false,
+			}),
+			stopWorkflow: () => failure('unused'),
+			getTimerSnapshot: () => ({
+				workflow: '',
+				remainingSeconds: 0,
+				muted: false,
+				running: false,
+			}),
+		};
+
+		const loopingModel = new FakeToolCallingModel({
+			toolCalls: [
+				[{name: 'get_workflow_status', args: {}, id: 'loop-1'}],
+				[{name: 'get_workflow_status', args: {}, id: 'loop-2'}],
+				[{name: 'get_workflow_status', args: {}, id: 'loop-3'}],
+			],
+		});
+		const limitedAgent = createTimeboxAgent({
+			model: loopingModel,
+			maxModelCallsPerRun: 2,
+			host: baseHost,
+		});
+		const limitResult = await limitedAgent.send('Loop forever');
+		assert.equal(limitResult.ok, false);
+		assert.match(
+			limitResult.ok ? '' : limitResult.message,
+			/too many tool steps/iv,
 		);
+
+		const failingCustomModel = new RecordingChatModel(async () => {
+			throw new Error('fetch failed');
+		});
+		const customAgent = createTimeboxAgent({
+			model: failingCustomModel,
+			host: baseHost,
+		});
+		const connResult = await customAgent.send('hi');
+		assert.equal(connResult.ok, false);
+		assert.doesNotMatch(
+			connResult.ok ? '' : connResult.message,
+			/llama\.cpp/iv,
+		);
+		assert.match(
+			connResult.ok ? '' : connResult.message,
+			/configured model endpoint/iv,
+		);
+	});
+});
+
+void test('createTimeboxAgent trims old turns when history exceeds maxHistoryTokens', async () => {
+	await withTemporaryDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		const recordingModel = new RecordingChatModel(async () => {
+			const message = new AIMessage('A'.repeat(500));
+			return {generations: [{text: message.text, message}]};
+		});
+
+		const agent = createTimeboxAgent({
+			model: recordingModel,
+			maxHistoryTokens: 100,
+			host: {
+				store,
+				startWorkflow: async () => failure('unused'),
+				setAlertsEnabled: enabled => ({
+					workflow: '',
+					remainingSeconds: 0,
+					muted: !enabled,
+					running: false,
+				}),
+				stopWorkflow: () => failure('unused'),
+				getTimerSnapshot: () => ({
+					workflow: '',
+					remainingSeconds: 0,
+					muted: false,
+					running: false,
+				}),
+			},
+		});
+
+		const first = await agent.send('first turn prompt');
+		assert.equal(first.ok, true);
+		const second = await agent.send('second turn prompt');
+		assert.equal(second.ok, true);
+
+		const secondCallTexts =
+			recordingModel.calls[1]?.map(message => message.text) ?? [];
+		assert.equal(secondCallTexts.includes('first turn prompt'), false);
+		assert.ok(secondCallTexts.includes('second turn prompt'));
 	});
 });

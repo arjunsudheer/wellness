@@ -12,17 +12,6 @@ import {
 import {WORKFLOW_TOOL_DEFS, type WorkflowToolName} from './tool-definitions.js';
 
 /**
-State-changing workflow events emitted by agent tools so the TUI can reflect them live.
-*/
-export type WorkflowAgentEvent =
-	| {type: 'created'; workflow: Workflow}
-	| {type: 'deleted'; name: string}
-	| {type: 'run_status_changed'; workflow: Workflow}
-	| {type: 'started'; workflow: Workflow}
-	| {type: 'alerts_changed'; enabled: boolean; snapshot: TimerSnapshot}
-	| {type: 'stopped'; snapshot: TimerSnapshot};
-
-/**
 Live workflow capabilities injected by the host (typically the Ink TUI).
 */
 export type WorkflowAgentHost = {
@@ -31,7 +20,6 @@ export type WorkflowAgentHost = {
 	setAlertsEnabled: (isEnabled: boolean) => TimerSnapshot;
 	stopWorkflow: () => Result<TimerSnapshot>;
 	getTimerSnapshot: () => TimerSnapshot;
-	onEvent?: (event: WorkflowAgentEvent) => void;
 };
 
 /**
@@ -99,15 +87,12 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 				webUrls,
 				files,
 			});
-			if (!created.ok) {
-				return `Could not create workflow: ${created.message}`;
-			}
-
-			host.onEvent?.({type: 'created', workflow: created.value});
-			return json({
-				message: `Workflow created: ${created.value.name}`,
-				workflow: created.value,
-			});
+			return created.ok
+				? json({
+						message: `Workflow created: ${created.value.name}`,
+						workflow: created.value,
+					})
+				: `Could not create workflow: ${created.message}`;
 		},
 		WORKFLOW_TOOL_DEFS.create_workflow,
 	);
@@ -119,12 +104,9 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 		}
 
 		const deleted = await host.store.delete(normalized.value);
-		if (!deleted.ok) {
-			return `Could not delete workflow: ${deleted.message}`;
-		}
-
-		host.onEvent?.({type: 'deleted', name: normalized.value});
-		return json({message: `Deleted workflow ${normalized.value}.`});
+		return deleted.ok
+			? json({message: `Deleted workflow ${normalized.value}.`})
+			: `Could not delete workflow: ${deleted.message}`;
 	}, WORKFLOW_TOOL_DEFS.delete_workflow);
 
 	const workflowRunStatusTool = tool(async ({name, isRun}) => {
@@ -134,15 +116,12 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 		}
 
 		const updated = await host.store.setRunStatus(normalized.value, isRun);
-		if (!updated.ok) {
-			return `Could not update run status: ${updated.message}`;
-		}
-
-		host.onEvent?.({type: 'run_status_changed', workflow: updated.value});
-		return json({
-			message: `Marked ${updated.value.name} as ${isRun ? 'complete' : 'not run'} for today.`,
-			workflow: updated.value,
-		});
+		return updated.ok
+			? json({
+					message: `Marked ${updated.value.name} as ${isRun ? 'complete' : 'not run'} for today.`,
+					workflow: updated.value,
+				})
+			: `Could not update run status: ${updated.message}`;
 	}, WORKFLOW_TOOL_DEFS.set_workflow_run_status);
 
 	const runWorkflowTool = tool(async ({name}) => {
@@ -152,21 +131,17 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 		}
 
 		const started = await host.startWorkflow(normalized.value);
-		if (!started.ok) {
-			return `Could not start workflow: ${started.message}`;
-		}
-
-		host.onEvent?.({type: 'started', workflow: started.value});
-		return json({
-			message: `Started workflow ${started.value.name} for ${started.value.duration_minutes} minutes and marked it complete for today.`,
-			workflow: started.value,
-			activeTimer: host.getTimerSnapshot(),
-		});
+		return started.ok
+			? json({
+					message: `Started workflow ${started.value.name} for ${started.value.duration_minutes} minutes and marked it complete for today.`,
+					workflow: started.value,
+					activeTimer: host.getTimerSnapshot(),
+				})
+			: `Could not start workflow: ${started.message}`;
 	}, WORKFLOW_TOOL_DEFS.run_workflow);
 
 	const timerAlertsTool = tool(async ({enabled}) => {
 		const snapshot = host.setAlertsEnabled(enabled);
-		host.onEvent?.({type: 'alerts_changed', enabled, snapshot});
 		return json({
 			message: `Timer reminders turned ${enabled ? 'on' : 'off'}.`,
 			activeTimer: snapshot,
@@ -175,15 +150,12 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 
 	const stopWorkflowTool = tool(async () => {
 		const stopped = host.stopWorkflow();
-		if (!stopped.ok) {
-			return `Could not stop workflow: ${stopped.message}`;
-		}
-
-		host.onEvent?.({type: 'stopped', snapshot: stopped.value});
-		return json({
-			message: 'Stopped the current workflow.',
-			activeTimer: stopped.value,
-		});
+		return stopped.ok
+			? json({
+					message: 'Stopped the current workflow.',
+					activeTimer: stopped.value,
+				})
+			: `Could not stop workflow: ${stopped.message}`;
 	}, WORKFLOW_TOOL_DEFS.stop_workflow);
 
 	return [

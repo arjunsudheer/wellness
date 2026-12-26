@@ -35,9 +35,12 @@ export type LlamaServerConfig = {
 	temperature: number;
 };
 
-function trimTrailingSeparators(
+/**
+Removes trailing path or URL separator characters from a string.
+*/
+export function trimTrailingSeparators(
 	value: string,
-	separators: readonly string[],
+	separators: readonly string[] = ['/'],
 ): string {
 	let end = value.length;
 	while (end > 0 && separators.includes(value[end - 1] ?? '')) {

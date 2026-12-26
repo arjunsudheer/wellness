@@ -196,3 +196,31 @@ void test('createLlamaServeManager reports missing binary and early exits cleanl
 	assert.match(exited.message, /loading weights/v);
 	assert.match(exited.message, /model load failed/v);
 });
+
+void test('createLlamaServeManager cancels in-flight startup promptly when stopped', async () => {
+	const fakeChild = createFakeChild();
+	const manager = createLlamaServeManager({
+		baseUrl: 'http://127.0.0.1:9931/v1',
+		binaryPath: '/home/alice/llama.cpp/build/bin/llama',
+		pollIntervalMs: 5000,
+		startupTimeoutMs: 10_000,
+		async fetchImpl() {
+			throw new Error('ECONNREFUSED');
+		},
+		spawnImpl: (() => fakeChild) as unknown as typeof spawn,
+	});
+
+	const start = Date.now();
+	const pending = manager.ensureReady();
+	await new Promise(resolve => {
+		setTimeout(resolve, 20);
+	});
+	manager.stop();
+	const result = await pending;
+	const elapsed = Date.now() - start;
+
+	assert.equal(result.ok, false);
+	assert.match(result.ok ? '' : result.message, /cancelled/iv);
+	assert.ok(elapsed < 1000, `Expected prompt cancellation, took ${elapsed}ms`);
+	assert.deepEqual(fakeChild.killCalls, ['SIGTERM']);
+});

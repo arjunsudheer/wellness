@@ -16,7 +16,6 @@ import {
 	createRemoteWorkflowTools,
 	createWorkflowTools,
 	executeWorkflowTool,
-	type WorkflowAgentEvent,
 } from '../tools.js';
 
 void test('toContainerBaseUrl rewrites loopback addresses for Docker containers', () => {
@@ -152,10 +151,9 @@ void test('createRemoteWorkflowTools mirrors all host tool names and forwards ca
 	]);
 });
 
-void test('sandbox client runs tool calls in user space over stdio RPC and emits TUI events', async () => {
+void test('sandbox client runs tool calls in user space over stdio RPC', async () => {
 	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
-		const events: WorkflowAgentEvent[] = [];
 		const snapshot: TimerSnapshot = {
 			workflow: '',
 			remainingSeconds: 0,
@@ -207,9 +205,6 @@ rl.on('line', line => {
 				setAlertsEnabled: enabled => ({...snapshot, muted: !enabled}),
 				stopWorkflow: () => failure('No workflow is running.'),
 				getTimerSnapshot: () => ({...snapshot}),
-				onEvent(event) {
-					events.push(event);
-				},
 			},
 		});
 
@@ -224,10 +219,6 @@ rl.on('line', line => {
 			assert.equal(
 				expectValue(await store.read('sandboxed-flow')).duration_minutes,
 				15,
-			);
-			assert.deepEqual(
-				events.map(event => event.type),
-				['created'],
 			);
 		} finally {
 			agent.dispose?.();
@@ -264,6 +255,43 @@ void test('sandbox client reports unexpected worker exits with stderr details', 
 		assert.equal(result.ok, false);
 		assert.match(result.ok ? '' : result.message, /exited unexpectedly/iv);
 		assert.match(result.ok ? '' : result.message, /boom details/v);
+
+		agent.dispose?.();
+	});
+});
+
+void test('sandbox client times out unresponsive worker requests and disposes cleanly before spawn', async () => {
+	await withTemporaryDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		const agent = createSandboxedTimeboxAgent({
+			command: process.execPath,
+			args: ['-e', 'setInterval(() => {}, 1000);'],
+			requestTimeoutMs: 50,
+			host: {
+				store,
+				startWorkflow: async () => failure('unused'),
+				setAlertsEnabled: enabled => ({
+					workflow: '',
+					remainingSeconds: 0,
+					muted: !enabled,
+					running: false,
+				}),
+				stopWorkflow: () => failure('unused'),
+				getTimerSnapshot: () => ({
+					workflow: '',
+					remainingSeconds: 0,
+					muted: false,
+					running: false,
+				}),
+			},
+		});
+
+		// Disposing before any message is sent should be a safe no-op.
+		agent.dispose?.();
+
+		const result = await agent.send('hang forever');
+		assert.equal(result.ok, false);
+		assert.match(result.ok ? '' : result.message, /timed out/iv);
 
 		agent.dispose?.();
 	});

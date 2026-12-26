@@ -4,7 +4,11 @@ import process from 'node:process';
 import readline from 'node:readline';
 import {failure, success, type Result} from '../core/result.js';
 import type {TimeboxAgent} from './agent.js';
-import {resolveLlamaServerConfig, type LlamaServerConfig} from './model.js';
+import {
+	resolveLlamaServerConfig,
+	trimTrailingSeparators,
+	type LlamaServerConfig,
+} from './model.js';
 import {isLoopbackUrl} from './llama-server.js';
 import {parseWorkerMessage, writeProtocolMessage} from './sandbox-protocol.js';
 import {
@@ -19,11 +23,16 @@ Default Docker image tag for the sandboxed Timebox agent worker.
 export const DEFAULT_AGENT_IMAGE = 'timebox-agent:latest';
 
 const MAX_STDERR_BYTES = 4000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 
 export type SandboxedAgentOptions = {
 	host: WorkflowAgentHost;
 	image?: string;
 	modelConfig?: Partial<LlamaServerConfig>;
+	/**
+	Maximum time to wait for a single worker response before failing the request.
+	*/
+	requestTimeoutMs?: number;
 	/**
 	Optional executable override (used in tests to run the worker directly with `node`).
 	*/
@@ -33,15 +42,6 @@ export type SandboxedAgentOptions = {
 	*/
 	args?: string[];
 };
-
-function trimTrailingSlashes(value: string): string {
-	let end = value.length;
-	while (end > 0 && value[end - 1] === '/') {
-		end -= 1;
-	}
-
-	return value.slice(0, end);
-}
 
 /**
  Rewrites loopback LLM URLs to `host.docker.internal` so the container can reach
@@ -55,7 +55,7 @@ export function toContainerBaseUrl(baseUrl: string): string {
 	try {
 		const url = new URL(baseUrl);
 		url.hostname = 'host.docker.internal';
-		return trimTrailingSlashes(url.href);
+		return trimTrailingSeparators(url.href);
 	} catch {
 		return baseUrl;
 	}
@@ -108,12 +108,15 @@ export function createSandboxedTimeboxAgent(
 ): TimeboxAgent {
 	type PendingResponse = {
 		resolve: (result: Result<string>) => void;
+		timer: ReturnType<typeof setTimeout>;
 	};
 
 	const environmentImage = process.env['TIMEBOX_AGENT_IMAGE']?.trim() ?? '';
 	const image =
 		options.image ??
 		(environmentImage.length > 0 ? environmentImage : DEFAULT_AGENT_IMAGE);
+	const requestTimeoutMs =
+		options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 	const modelConfig: LlamaServerConfig = {
 		...resolveLlamaServerConfig(),
 		...options.modelConfig,
@@ -127,6 +130,7 @@ export function createSandboxedTimeboxAgent(
 
 	const rejectAllPending = (message: string) => {
 		for (const entry of pending.values()) {
+			clearTimeout(entry.timer);
 			entry.resolve(failure(message));
 		}
 
@@ -206,6 +210,7 @@ export function createSandboxedTimeboxAgent(
 			}
 
 			pending.delete(message.id);
+			clearTimeout(entry.timer);
 
 			entry.resolve(message.ok ? success(message.text) : failure(message.text));
 		});
@@ -254,7 +259,21 @@ export function createSandboxedTimeboxAgent(
 
 			const id = randomUUID();
 			return new Promise<Result<string>>(resolve => {
-				pending.set(id, {resolve});
+				const timer = setTimeout(() => {
+					const entry = pending.get(id);
+					if (!entry) {
+						return;
+					}
+
+					pending.delete(id);
+					entry.resolve(
+						failure(
+							`Sandboxed agent timed out after ${Math.round(requestTimeoutMs / 1000)}s.`,
+						),
+					);
+				}, requestTimeoutMs);
+				timer.unref();
+				pending.set(id, {resolve, timer});
 				writeProtocolMessage(worker.value.stdin, {
 					type: 'chat',
 					id,
@@ -266,7 +285,8 @@ export function createSandboxedTimeboxAgent(
 			const current = child;
 			rejectAllPending('Sandboxed agent was closed.');
 			cleanupProcess();
-			if (current?.exitCode !== null || current.killed) {
+			const isRunning = current?.exitCode === null && !current.killed;
+			if (!isRunning) {
 				return;
 			}
 

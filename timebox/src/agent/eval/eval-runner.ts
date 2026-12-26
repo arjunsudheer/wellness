@@ -6,7 +6,6 @@ import {failure, success} from '../../core/result.js';
 import {WorkflowStore, type TimerSnapshot} from '../../core/index.js';
 import {createTimeboxAgent} from '../agent.js';
 import type {LlamaServerConfig} from '../model.js';
-import type {WorkflowAgentEvent} from '../tools.js';
 
 /**
 Name of the single temporary workflow created, manipulated, and deleted by the eval suite.
@@ -17,7 +16,6 @@ export type EvalStepResult = {
 	step: string;
 	passed: boolean;
 	durationMs: number;
-	events: Array<WorkflowAgentEvent['type']>;
 	reply: string;
 	error?: string;
 };
@@ -51,7 +49,6 @@ export async function runTimeboxEval(
 		muted: false,
 		running: false,
 	};
-	let stepEvents: Array<WorkflowAgentEvent['type']> = [];
 
 	const agent = createTimeboxAgent({
 		...(options.model && {model: options.model}),
@@ -93,9 +90,6 @@ export async function runTimeboxEval(
 				return success({...snapshot});
 			},
 			getTimerSnapshot: () => ({...snapshot}),
-			onEvent(event) {
-				stepEvents.push(event.type);
-			},
 		},
 	});
 
@@ -104,34 +98,27 @@ export async function runTimeboxEval(
 	const runStep = async (
 		step: string,
 		prompt: string,
-		verify: (
-			reply: string,
-			events: Array<WorkflowAgentEvent['type']>,
-		) => Promise<string | undefined>,
+		verify: (reply: string) => Promise<string | undefined>,
 	) => {
-		stepEvents = [];
 		const start = Date.now();
 		const response = await agent.send(prompt);
 		const durationMs = Date.now() - start;
-		const events = [...stepEvents];
 		if (!response.ok) {
 			results.push({
 				step,
 				passed: false,
 				durationMs,
-				events,
 				reply: '',
 				error: response.message,
 			});
 			return;
 		}
 
-		const error = await verify(response.value, events);
+		const error = await verify(response.value);
 		results.push({
 			step,
 			passed: error === undefined,
 			durationMs,
-			events,
 			reply: response.value,
 			...(error !== undefined && {error}),
 		});

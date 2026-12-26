@@ -9,15 +9,10 @@ import {
 	withTemporaryDirectory,
 	workflowInput,
 } from '../../core/test/helpers.js';
-import {
-	createWorkflowTools,
-	type WorkflowAgentEvent,
-	type WorkflowAgentHost,
-} from '../tools.js';
+import {createWorkflowTools, type WorkflowAgentHost} from '../tools.js';
 
 function createTestHost(directory: string) {
 	const store = new WorkflowStore(directory);
-	const events: WorkflowAgentEvent[] = [];
 	const snapshot: TimerSnapshot = {
 		workflow: '',
 		remainingSeconds: 0,
@@ -64,9 +59,6 @@ function createTestHost(directory: string) {
 		getTimerSnapshot() {
 			return {...snapshot};
 		},
-		onEvent(event) {
-			events.push(event);
-		},
 	};
 
 	const tools = createWorkflowTools(host);
@@ -88,7 +80,7 @@ function createTestHost(directory: string) {
 		);
 	};
 
-	return {store, events, snapshot, tools, invokeTool};
+	return {store, snapshot, tools, invokeTool};
 }
 
 void test('createWorkflowTools exposes only the current workflow actions', () => {
@@ -123,9 +115,9 @@ void test('createWorkflowTools exposes only the current workflow actions', () =>
 	]);
 });
 
-void test('workflow CRUD and status tools persist changes and emit events', async () => {
+void test('workflow CRUD and status tools persist changes', async () => {
 	await withTemporaryDirectory(async directory => {
-		const {store, events, invokeTool} = createTestHost(directory);
+		const {store, invokeTool} = createTestHost(directory);
 
 		const createdRaw = await invokeTool('create_workflow', {
 			name: 'Deep Work',
@@ -175,17 +167,12 @@ void test('workflow CRUD and status tools persist changes and emit events', asyn
 
 		await invokeTool('delete_workflow', {name: 'Deep Work'});
 		assert.deepEqual(expectValue(await store.listNames()), []);
-
-		assert.deepEqual(
-			events.map(event => event.type),
-			['created', 'run_status_changed', 'deleted'],
-		);
 	});
 });
 
 void test('workflow runtime tools mark completion on start, toggle alerts, and stop', async () => {
 	await withTemporaryDirectory(async directory => {
-		const {store, events, snapshot, invokeTool} = createTestHost(directory);
+		const {store, snapshot, invokeTool} = createTestHost(directory);
 		await store.create(workflowInput('Morning'));
 
 		const stoppedWhenIdle = await invokeTool('stop_workflow');
@@ -213,17 +200,12 @@ void test('workflow runtime tools mark completion on start, toggle alerts, and s
 			activeTimer: TimerSnapshot;
 		};
 		assert.equal(stopped.activeTimer.running, false);
-
-		assert.deepEqual(
-			events.map(event => event.type),
-			['started', 'alerts_changed', 'alerts_changed', 'stopped'],
-		);
 	});
 });
 
 void test('tools return readable errors for invalid names or missing workflows without throwing', async () => {
 	await withTemporaryDirectory(async directory => {
-		const {events, invokeTool} = createTestHost(directory);
+		const {invokeTool} = createTestHost(directory);
 
 		const badName = await invokeTool('show_workflow', {name: 'bad!name'});
 		assert.match(badName, /invalid workflow name/iv);
@@ -232,7 +214,5 @@ void test('tools return readable errors for invalid names or missing workflows w
 			name: 'does-not-exist',
 		});
 		assert.match(missing, /not found/iv);
-
-		assert.equal(events.length, 0);
 	});
 });

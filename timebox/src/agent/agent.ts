@@ -1,4 +1,12 @@
-import {createAgent, HumanMessage, type BaseMessage} from 'langchain';
+import {
+	countTokensApproximately,
+	createAgent,
+	HumanMessage,
+	modelCallLimitMiddleware,
+	trimMessages,
+	type AnyAgentMiddleware,
+	type BaseMessage,
+} from 'langchain';
 import type {BaseChatModel} from '@langchain/core/language_models/chat_models';
 import {failure, success, type Result} from '../core/result.js';
 import {
@@ -22,6 +30,7 @@ export const TIMEBOX_SYSTEM_PROMPT = [
 ].join('\n');
 
 const DEFAULT_MAX_MODEL_CALLS_PER_RUN = 8;
+const DEFAULT_MAX_HISTORY_TOKENS = 4000;
 
 export type TimeboxAgentTools = ReturnType<typeof createWorkflowTools>;
 
@@ -32,6 +41,7 @@ export type TimeboxAgentOptions = {
 	modelConfig?: Partial<LlamaServerConfig>;
 	systemPrompt?: string;
 	maxModelCallsPerRun?: number;
+	maxHistoryTokens?: number;
 };
 
 export type TimeboxAgent = {
@@ -66,10 +76,25 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 
 	const maxCalls =
 		options.maxModelCallsPerRun ?? DEFAULT_MAX_MODEL_CALLS_PER_RUN;
+	const maxHistoryTokens =
+		options.maxHistoryTokens ?? DEFAULT_MAX_HISTORY_TOKENS;
+	const hasLlamaConfig =
+		options.model === undefined || options.modelConfig !== undefined;
+	// `modelCallLimitMiddleware` uses zod/v3 internally, whose types collapse under zod v4.
+	const createModelCallLimit = modelCallLimitMiddleware as unknown as (config: {
+		runLimit?: number;
+		exitBehavior?: 'error' | 'end';
+	}) => AnyAgentMiddleware;
 	const agent = createAgent({
 		model,
 		tools,
 		systemPrompt: options.systemPrompt ?? TIMEBOX_SYSTEM_PROMPT,
+		middleware: [
+			createModelCallLimit({
+				runLimit: maxCalls,
+				exitBehavior: 'error',
+			}),
+		],
 	});
 
 	let history: BaseMessage[] = [];
@@ -82,17 +107,20 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 			}
 
 			try {
-				const stepBudget = maxCalls * 3;
-				const result = await agent.invoke(
-					{messages: [...history, new HumanMessage(trimmed)]},
-					{recursionLimit: stepBudget + 2},
-				);
-				history = result.messages;
+				const result = await agent.invoke({
+					messages: [...history, new HumanMessage(trimmed)],
+				});
+				history = await trimMessages(result.messages, {
+					maxTokens: maxHistoryTokens,
+					tokenCounter: countTokensApproximately,
+					strategy: 'last',
+					startOn: 'human',
+				});
 				const reply = extractFinalReply(result.messages);
 				return success(reply.length > 0 ? reply : 'Done.');
 			} catch (error) {
 				return failure(
-					formatAgentError(error, modelConfig.baseUrl, modelConfig.model),
+					formatAgentError(error, hasLlamaConfig ? modelConfig : undefined),
 				);
 			}
 		},
@@ -109,7 +137,7 @@ function extractFinalReply(messages: BaseMessage[]): string {
 			continue;
 		}
 
-		const text = extractMessageText(message.content);
+		const text = message.text.trim();
 		if (text.length > 0) {
 			return text;
 		}
@@ -119,53 +147,24 @@ function extractFinalReply(messages: BaseMessage[]): string {
 }
 
 /**
-Flattens string or block-array LangChain message content into plain terminal text.
-*/
-function extractMessageText(content: BaseMessage['content']): string {
-	if (typeof content === 'string') {
-		return content.trim();
-	}
-
-	if (!Array.isArray(content)) {
-		return '';
-	}
-
-	return content
-		.map(block => {
-			if (typeof block === 'string') {
-				return block;
-			}
-
-			if (
-				typeof block === 'object' &&
-				'type' in block &&
-				block.type === 'text' &&
-				'text' in block &&
-				typeof block.text === 'string'
-			) {
-				return block.text;
-			}
-
-			return '';
-		})
-		.join('')
-		.trim();
-}
-
-/**
 Formats connection and runtime errors into an actionable message for the TUI.
 */
 function formatAgentError(
 	error: unknown,
-	baseUrl: string,
-	model: string,
+	llamaConfig: LlamaServerConfig | undefined,
 ): string {
 	const raw = error instanceof Error ? error.message : String(error);
 	if (/econnrefused|fetch failed|connection error|enotfound/iv.test(raw)) {
-		return `Could not reach llama.cpp at ${baseUrl} (model: ${model}). Check TIMEBOX_LLAMA_DIR or TIMEBOX_LLM_BASE_URL.`;
+		return llamaConfig
+			? `Could not reach llama.cpp at ${llamaConfig.baseUrl} (model: ${llamaConfig.model}). Check TIMEBOX_LLAMA_DIR or TIMEBOX_LLM_BASE_URL.`
+			: 'Could not reach the configured model endpoint.';
 	}
 
-	if (/recursion limit/iv.test(raw)) {
+	if (
+		(error instanceof Error &&
+			error.name === 'ModelCallLimitMiddlewareError') ||
+		/recursion limit/iv.test(raw)
+	) {
 		return 'Agent stopped after too many tool steps. Please try a simpler or more specific request.';
 	}
 
