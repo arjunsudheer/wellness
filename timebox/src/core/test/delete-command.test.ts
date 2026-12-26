@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {writeFile} from 'node:fs/promises';
+import {mkdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import {WorkflowStore} from '../workflow-store.js';
@@ -29,5 +29,13 @@ test('delete reports a missing workflow without throwing', async () => {
 	await withTempDirectory(async directory => {
 		const result = await new WorkflowStore(directory).delete('absent');
 		assert.deepEqual(result, {ok: false, message: "Workflow 'absent' was not found."});
+	});
+});
+
+test('delete refuses to remove a directory matching a workflow filename', async () => {
+	await withTempDirectory(async directory => {
+		await mkdir(path.join(directory, 'folder.json'));
+		const result = await new WorkflowStore(directory).delete('folder');
+		assert.deepEqual(result, {ok: false, message: "Workflow 'folder' was not found."});
 	});
 });

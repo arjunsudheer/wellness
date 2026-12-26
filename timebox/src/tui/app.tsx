@@ -1,8 +1,6 @@
-import {homedir} from 'node:os';
-import path from 'node:path';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, useApp, useInput, useWindowSize} from 'ink';
-import {WorkflowStore} from '../core/index.js';
+import {defaultWorkflowsDirectory, WorkflowStore} from '../core/index.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
 import {InputBox} from './input-box.js';
 import {MessageBox, type Message} from './message-box.js';
@@ -38,12 +36,10 @@ export default function App() {
 	const nextId = useRef(1);
 	const mountedRef = useRef(true);
 	// Created at the root so the status loader, workflow runner, agent host, and slash commands share one store instance.
-	const store = useMemo(() => {
-		const directory =
-			process.env['TIMEBOX_DATA_DIR'] ??
-			path.join(homedir(), '.timebox', 'workflows');
-		return new WorkflowStore(directory);
-	}, []);
+	const store = useMemo(
+		() => new WorkflowStore(defaultWorkflowsDirectory()),
+		[],
+	);
 
 	// Guards async callbacks (store reads, timer completion, agent replies) from updating state after unmount.
 	useEffect(() => {

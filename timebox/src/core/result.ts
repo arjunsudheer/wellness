@@ -19,3 +19,12 @@ export function success<T>(value: T): Result<T> {
 export function failure<T = never>(message: string): Result<T> {
 	return {ok: false, message};
 }
+
+/**
+ * Converts an unknown thrown value into a readable message string.
+ * @param error Caught error or arbitrary thrown value.
+ * @returns The error's message, or its string representation.
+ */
+export function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}

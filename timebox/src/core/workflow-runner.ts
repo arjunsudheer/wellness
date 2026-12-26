@@ -1,8 +1,10 @@
 import {execFile, spawn} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import {failure, success, type Result} from './result.js';
+import {errorMessage, failure, success, type Result} from './result.js';
 import type {Workflow, WorkflowAction} from './workflow.js';
+
+export const WORKFLOW_STOPPED_MESSAGE = 'Workflow stopped by user.';
 
 export type TimerSnapshot = {
 	workflow: string;
@@ -26,12 +28,13 @@ export async function runWorkflow(
 	const workflowActions: WorkflowAction[] = [
 		...workflow.apps.map(app => ({type: 'open_app', app} as const)),
 		...workflow.web_urls.map(url => ({type: 'open_url', url} as const)),
-		...workflow.files.map(path => ({type: 'open_file', path} as const)),
+		...workflow.files.map(filePath => ({type: 'open_file', path: filePath} as const)),
 	];
 	for (const action of workflowActions) {
 		const result = await executeAction(action);
 		if (!result.ok) return result;
 	}
+
 	return waitForTimer(workflow);
 }
 
@@ -46,21 +49,25 @@ export class WorkflowClock {
 	private readonly onAnnouncement: (message: string) => void;
 	private readonly tickMilliseconds: number;
 	private readonly now: () => number;
+	private readonly onTick: () => void;
 
 	/**
 	 * Creates a countdown clock.
 	 * @param onAnnouncement Called when an unmuted five-minute or one-minute threshold is crossed.
 	 * @param tickMilliseconds Interval used to check countdown thresholds.
 	 * @param now Clock source, injectable to test countdown behavior without waiting real minutes.
+	 * @param onTick Optional callback fired on each tick while the countdown is active.
 	 */
 	constructor(
 		onAnnouncement: (message: string) => void = () => {},
 		tickMilliseconds = 1000,
 		now: () => number = Date.now,
+		onTick: () => void = () => {},
 	) {
 		this.onAnnouncement = onAnnouncement;
 		this.tickMilliseconds = tickMilliseconds;
 		this.now = now;
+		this.onTick = onTick;
 	}
 
 	/** @returns Current workflow name, remaining seconds, mute state, and running state. */
@@ -91,39 +98,39 @@ export class WorkflowClock {
 		});
 	}
 
-	/** Suppresses the five-minute and one-minute announcements. */
-	mute(): void {
-		this.muted = true;
-	}
-
-	/** Enables timer threshold announcements. */
-	unmute(): void {
-		this.muted = false;
+	/** Enables or suppresses the five-minute and one-minute announcements. */
+	setMuted(muted: boolean): void {
+		this.muted = muted;
 	}
 
 	/** @returns Success after stopping, or a message when no timer is active. */
 	stop(): Result<void> {
 		if (!this.finish) return failure('No workflow is running.');
-		this.complete(failure('Workflow stopped by user.'));
+		this.complete(failure(WORKFLOW_STOPPED_MESSAGE));
 		return success(undefined);
 	}
 
-	/** Updates threshold announcements and completes the timer at zero. */
+	/** Updates threshold announcements, notifies tick observers, and completes the timer at zero. */
 	private tick(workflowName: string): void {
 		const remainingSeconds = this.getSnapshot().remainingSeconds;
 		if (remainingSeconds <= 0) {
 			this.complete(success(undefined));
 			return;
 		}
+
 		if (!this.muted) {
-			for (const threshold of [300, 60]) {
+			// Check the lowest threshold first so a delayed tick (e.g. after sleep) emits only the most urgent reminder.
+			for (const threshold of [60, 300]) {
 				if (this.lastRemainingSeconds > threshold && remainingSeconds <= threshold) {
 					const minutes = threshold / 60;
 					this.onAnnouncement(`${minutes} minute${minutes === 1 ? '' : 's'} left for ${workflowName}.`);
+					break;
 				}
 			}
 		}
+
 		this.lastRemainingSeconds = remainingSeconds;
+		this.onTick();
 	}
 
 	/** Clears active countdown state and resolves the current wait operation. */
@@ -155,6 +162,13 @@ export function isWslEnvironment(
 	return Boolean(env['WSL_DISTRO_NAME'] || env['WSL_INTEROP']) || /microsoft|wsl/i.test(release);
 }
 
+/** Expands a leading `~/` to the current user's home directory. */
+function expandHomePath(filePath: string): string {
+	return filePath.startsWith('~/')
+		? path.join(os.homedir(), filePath.slice(2))
+		: filePath;
+}
+
 /** Quotes a string as a literal PowerShell single-quoted argument. */
 function quotePowerShellArg(value: string): string {
 	return `'${value.replaceAll("'", "''")}'`;
@@ -162,10 +176,7 @@ function quotePowerShellArg(value: string): string {
 
 /** Converts a WSL/Linux file path to a Windows path using `wslpath -w`. */
 function convertToWindowsPath(filePath: string): Promise<Result<string>> {
-	const expanded = filePath.startsWith('~/')
-		? path.join(os.homedir(), filePath.slice(2))
-		: filePath;
-	const resolved = path.resolve(expanded);
+	const resolved = path.resolve(expandHomePath(filePath));
 	return new Promise(resolve => {
 		execFile('wslpath', ['-w', resolved], (error, stdout, stderr) => {
 			if (error) {
@@ -173,6 +184,7 @@ function convertToWindowsPath(filePath: string): Promise<Result<string>> {
 				resolve(failure(`Could not convert WSL path '${filePath}': ${detail}`));
 				return;
 			}
+
 			const converted = stdout.trim();
 			resolve(converted
 				? success(converted)
@@ -181,24 +193,50 @@ function convertToWindowsPath(filePath: string): Promise<Result<string>> {
 	});
 }
 
+/** Starts a detached operating-system process. */
+function defaultSpawnDetached(command: string, args: string[]): Promise<Result<void>> {
+	return new Promise(resolve => {
+		let child;
+		try {
+			child = spawn(command, args, {stdio: 'ignore', detached: true});
+		} catch (error) {
+			resolve(failure(errorMessage(error)));
+			return;
+		}
+
+		child.once('error', error => resolve(failure(error.message)));
+		child.once('spawn', () => {
+			child.unref();
+			resolve(success(undefined));
+		});
+	});
+}
+
+type SystemActionExecutorOptions = {
+	wslPathConverter?: (filePath: string) => Promise<Result<string>>;
+	spawnDetached?: (command: string, args: string[]) => Promise<Result<void>>;
+};
+
 export class SystemActionExecutor {
 	private readonly platform: NodeJS.Platform;
 	private readonly wsl: boolean;
 	private readonly wslPathConverter: (filePath: string) => Promise<Result<string>>;
+	private readonly spawnDetached: (command: string, args: string[]) => Promise<Result<void>>;
 
 	/**
 	 * @param platform Platform used when mapping open actions to OS commands. Omit to auto-detect platform and WSL.
 	 * @param wsl Override WSL detection; defaults to auto-detect only when `platform` is omitted.
-	 * @param wslPathConverter Converts WSL paths to Windows paths before launching files.
+	 * @param options Injectable WSL path converter and process spawner for tests.
 	 */
 	constructor(
 		platform?: NodeJS.Platform,
 		wsl?: boolean,
-		wslPathConverter: (filePath: string) => Promise<Result<string>> = convertToWindowsPath,
+		options: SystemActionExecutorOptions = {},
 	) {
 		this.platform = platform ?? process.platform;
 		this.wsl = this.platform === 'linux' && (wsl ?? (platform === undefined && isWslEnvironment()));
-		this.wslPathConverter = wslPathConverter;
+		this.wslPathConverter = options.wslPathConverter ?? convertToWindowsPath;
+		this.spawnDetached = options.spawnDetached ?? defaultSpawnDetached;
 	}
 
 	/**
@@ -208,11 +246,16 @@ export class SystemActionExecutor {
 	 */
 	async execute(action: WorkflowAction): Promise<Result<void>> {
 		let resolvedAction = action;
-		if (this.wsl && action.type === 'open_file' && !WINDOWS_PATH_PATTERN.test(action.path)) {
-			const converted = await this.wslPathConverter(action.path);
-			if (!converted.ok) return converted;
-			resolvedAction = {type: 'open_file', path: converted.value};
+		if (action.type === 'open_file') {
+			if (this.wsl && !WINDOWS_PATH_PATTERN.test(action.path)) {
+				const converted = await this.wslPathConverter(action.path);
+				if (!converted.ok) return converted;
+				resolvedAction = {type: 'open_file', path: converted.value};
+			} else if (!this.wsl) {
+				resolvedAction = {type: 'open_file', path: expandHomePath(action.path)};
+			}
 		}
+
 		const [command, args] = this.commandForAction(resolvedAction);
 		return this.spawnDetached(command, args);
 	}
@@ -245,28 +288,5 @@ export class SystemActionExecutor {
 		if (this.platform === 'darwin') return ['open', [target]];
 		if (this.platform === 'win32') return ['explorer.exe', [target]];
 		return ['xdg-open', [target]];
-	}
-
-	/**
-	 * Starts a detached operating-system process.
-	 * @param command Executable to start.
-	 * @param args Arguments passed to that executable.
-	 * @returns Success when spawned, or a failure message when launch fails.
-	 */
-	protected spawnDetached(command: string, args: string[]): Promise<Result<void>> {
-		return new Promise(resolve => {
-			let child;
-			try {
-				child = spawn(command, args, {stdio: 'ignore', detached: true});
-			} catch (error) {
-				resolve(failure(error instanceof Error ? error.message : String(error)));
-				return;
-			}
-			child.once('error', error => resolve(failure(error.message)));
-			child.once('spawn', () => {
-				child.unref();
-				resolve(success(undefined));
-			});
-		});
 	}
 }

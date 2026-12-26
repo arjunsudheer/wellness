@@ -1,9 +1,18 @@
-import {writeFile} from 'node:fs/promises';
+import {access, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {WorkflowStore} from '../workflow-store.js';
 import {expectValue, withTempDirectory, workflowInput} from './helpers.js';
+
+test('listNames returns empty array without creating a missing directory', async () => {
+	await withTempDirectory(async directory => {
+		const missingDirectory = path.join(directory, 'not-created');
+		const store = new WorkflowStore(missingDirectory);
+		assert.deepEqual(expectValue(await store.listNames()), []);
+		await assert.rejects(() => access(missingDirectory));
+	});
+});
 
 test('list returns sorted workflow filenames without parsing JSON or showing extensions', async () => {
 	await withTempDirectory(async directory => {

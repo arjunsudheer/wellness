@@ -5,17 +5,27 @@ import {
 	readFile,
 	rename,
 	rm,
-	stat,
+	unlink,
 	writeFile,
 } from 'node:fs/promises';
+import {homedir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {failure, success, type Result} from './result.js';
+import {errorMessage, failure, success, type Result} from './result.js';
 import {
+	NORMALIZED_NAME_ERROR,
+	NORMALIZED_NAME_PATTERN,
 	validateWorkflow,
 	validateWorkflowInput,
 	type Workflow,
 } from './workflow.js';
+
+/** Returns the configured workflow storage directory, or `~/.timebox/workflows` by default. */
+export function defaultWorkflowsDirectory(
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	return env['TIMEBOX_DATA_DIR'] ?? path.join(homedir(), '.timebox', 'workflows');
+}
 
 /** Stores current-schema workflows as JSON files named after their normalized names. */
 export class WorkflowStore {
@@ -26,16 +36,16 @@ export class WorkflowStore {
 		this.directory = directory;
 	}
 
-	/** @returns Sorted names of `.json` files without loading their contents. */
+	/** @returns Sorted names of `.json` files without loading contents or creating the directory. */
 	async listNames(): Promise<Result<string[]>> {
 		try {
-			await mkdir(this.directory, {recursive: true});
 			const names = (await readdir(this.directory))
 				.filter(name => name.endsWith('.json'))
 				.map(name => path.basename(name, '.json'))
 				.sort();
 			return success(names);
 		} catch (error) {
+			if (hasErrorCode(error, 'ENOENT')) return success([]);
 			return failure(errorMessage(error));
 		}
 	}
@@ -66,7 +76,7 @@ export class WorkflowStore {
 		try {
 			contents = await readFile(file.value, 'utf8');
 		} catch (error) {
-			return failure(isMissingFile(error) ? `Workflow '${name}' was not found.` : errorMessage(error));
+			return failure(hasErrorCode(error, 'ENOENT') ? `Workflow '${name}' was not found.` : errorMessage(error));
 		}
 
 		let parsed: unknown;
@@ -81,6 +91,7 @@ export class WorkflowStore {
 		if (workflow.value.name !== name) {
 			return failure(`Workflow file '${name}.json' must contain matching normalized name '${name}'.`);
 		}
+
 		return workflow;
 	}
 
@@ -101,15 +112,13 @@ export class WorkflowStore {
 			files: input.value.files,
 			is_run: false,
 		};
-		const file = this.validateWorkflowPath(workflow.name);
-		if (!file.ok) return file;
 
 		try {
 			await mkdir(this.directory, {recursive: true});
-			await writeFile(file.value, `${JSON.stringify(workflow, null, 2)}\n`, {flag: 'wx'});
+			await writeFile(this.workflowPath(workflow.name), `${JSON.stringify(workflow, null, 2)}\n`, {flag: 'wx'});
 			return success(workflow);
 		} catch (error) {
-			return failure(isAlreadyExists(error) ? `Workflow '${workflow.name}' already exists.` : errorMessage(error));
+			return failure(hasErrorCode(error, 'EEXIST') ? `Workflow '${workflow.name}' already exists.` : errorMessage(error));
 		}
 	}
 
@@ -122,10 +131,8 @@ export class WorkflowStore {
 	async setRunStatus(name: string, isRun: boolean): Promise<Result<Workflow>> {
 		const current = await this.read(name);
 		if (!current.ok) return current;
-		const file = this.validateWorkflowPath(name);
-		if (!file.ok) return file;
 		if (current.value.is_run === isRun) return current;
-		return this.writeWorkflow(file.value, {...current.value, is_run: isRun});
+		return this.writeWorkflow(this.workflowPath(name), {...current.value, is_run: isRun});
 	}
 
 	/**
@@ -143,19 +150,16 @@ export class WorkflowStore {
 				firstError ??= current.message;
 				continue;
 			}
+
 			if (!current.value.is_run) continue;
-			const file = this.validateWorkflowPath(name);
-			if (!file.ok) {
-				firstError ??= file.message;
-				continue;
-			}
-			const updated = await this.writeWorkflow(file.value, {...current.value, is_run: false});
+			const updated = await this.writeWorkflow(this.workflowPath(name), {...current.value, is_run: false});
 			if (!updated.ok) {
 				firstError ??= updated.message;
 			} else {
 				resetCount++;
 			}
 		}
+
 		return firstError ? failure(firstError) : success(resetCount);
 	}
 
@@ -167,7 +171,7 @@ export class WorkflowStore {
 			await rename(temporaryFile, filePath);
 			return success(workflow);
 		} catch (error) {
-			await rm(temporaryFile, {force: true});
+			await rm(temporaryFile, {force: true}).catch(() => {});
 			return failure(errorMessage(error));
 		}
 	}
@@ -184,7 +188,7 @@ export class WorkflowStore {
 			await access(file.value);
 			return success(true);
 		} catch (error) {
-			if (isMissingFile(error)) return success(false);
+			if (hasErrorCode(error, 'ENOENT')) return success(false);
 			return failure(errorMessage(error));
 		}
 	}
@@ -198,40 +202,33 @@ export class WorkflowStore {
 		const file = this.validateWorkflowPath(name);
 		if (!file.ok) return file;
 		try {
-			const info = await stat(file.value);
-			if (!info.isFile()) return failure(`Workflow '${name}' was not found.`);
-		} catch (error) {
-			return failure(isMissingFile(error) ? `Workflow '${name}' was not found.` : errorMessage(error));
-		}
-
-		try {
-			await rm(file.value);
+			await unlink(file.value);
 			return success(undefined);
 		} catch (error) {
-			return failure(isMissingFile(error) ? `Workflow '${name}' was not found.` : errorMessage(error));
+			if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'EISDIR')) {
+				return failure(`Workflow '${name}' was not found.`);
+			}
+
+			return failure(errorMessage(error));
 		}
+	}
+
+	/** Returns the filesystem path for an already-validated normalized workflow name. */
+	private workflowPath(name: string): string {
+		return path.join(this.directory, `${name}.json`);
 	}
 
 	/** Validates a normalized name and builds its workflow-file path. */
 	private validateWorkflowPath(name: string): Result<string> {
-		if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
-			return failure('Workflow name must contain lowercase letters, numbers, and hyphens.');
+		if (!NORMALIZED_NAME_PATTERN.test(name)) {
+			return failure(NORMALIZED_NAME_ERROR);
 		}
-		return success(path.join(this.directory, `${name}.json`));
+
+		return success(this.workflowPath(name));
 	}
 }
 
-/** Checks whether a filesystem failure represents a missing path. */
-function isMissingFile(error: unknown): boolean {
-	return error instanceof Error && 'code' in error && error.code === 'ENOENT';
-}
-
-/** Checks whether exclusive file creation failed because the file exists. */
-function isAlreadyExists(error: unknown): boolean {
-	return error instanceof Error && 'code' in error && error.code === 'EEXIST';
-}
-
-/** Converts an unknown filesystem error to a readable result message. */
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+/** Checks whether a caught error carries a specific Node filesystem error code. */
+function hasErrorCode(error: unknown, code: string): boolean {
+	return error instanceof Error && 'code' in error && error.code === code;
 }

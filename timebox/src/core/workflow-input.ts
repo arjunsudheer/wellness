@@ -11,6 +11,15 @@ export function parseSpaceDelimitedList(input: string): Result<string[]> {
 	let inQuotes = false;
 	let hasValue = false;
 
+	const flush = (): Result<void> => {
+		if (!hasValue) return success(undefined);
+		if (!current.trim()) return failure('List items cannot be empty.');
+		values.push(current);
+		current = '';
+		hasValue = false;
+		return success(undefined);
+	};
+
 	for (let index = 0; index < input.length; index += 1) {
 		const character = input[index];
 		if (character === '"') {
@@ -31,14 +40,8 @@ export function parseSpaceDelimitedList(input: string): Result<string[]> {
 		}
 
 		if (/\s/.test(character ?? '') && !inQuotes) {
-			if (hasValue) {
-				if (!current.trim()) {
-					return failure('List items cannot be empty.');
-				}
-				values.push(current);
-				current = '';
-				hasValue = false;
-			}
+			const flushed = flush();
+			if (!flushed.ok) return flushed;
 			continue;
 		}
 
@@ -51,12 +54,9 @@ export function parseSpaceDelimitedList(input: string): Result<string[]> {
 			'A quoted list item is missing its closing double quote.',
 		);
 	}
-	if (hasValue) {
-		if (!current.trim()) {
-			return failure('List items cannot be empty.');
-		}
-		values.push(current);
-	}
+
+	const flushed = flush();
+	if (!flushed.ok) return flushed;
 
 	return success(values);
 }

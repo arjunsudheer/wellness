@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {isWslEnvironment, runWorkflow, SystemActionExecutor} from '../workflow-runner.js';
 import {failure, success} from '../result.js';
@@ -37,6 +39,19 @@ test('system action executor maps actions to the current platform commands', () 
 	assert.deepEqual(new SystemActionExecutor('linux').commandForAction({type: 'open_file', path: '/tmp/notes.md'}), ['xdg-open', ['/tmp/notes.md']]);
 });
 
+test('system action executor expands ~/ paths for non-WSL open_file actions', async () => {
+	const launched: Array<[string, string[]]> = [];
+	const executor = new SystemActionExecutor('linux', false, {
+		spawnDetached: async (command, args) => {
+			launched.push([command, args]);
+			return success(undefined);
+		},
+	});
+
+	assert.deepEqual(await executor.execute({type: 'open_file', path: '~/notes.md'}), success(undefined));
+	assert.deepEqual(launched, [['xdg-open', [path.join(os.homedir(), 'notes.md')]]]);
+});
+
 test('isWslEnvironment detects WSL from env vars or kernel release', () => {
 	assert.equal(isWslEnvironment({WSL_DISTRO_NAME: 'Ubuntu'}, '6.8.0-generic'), true);
 	assert.equal(isWslEnvironment({WSL_INTEROP: '/run/WSL/1_interop'}, '6.8.0-generic'), true);
@@ -64,16 +79,15 @@ test('system action executor maps WSL actions to PowerShell Start-Process with s
 test('system action executor converts WSL file paths and skips already-Windows paths', async () => {
 	const convertedPaths: string[] = [];
 	const launched: Array<[string, string[]]> = [];
-	class RecordingWslExecutor extends SystemActionExecutor {
-		protected override async spawnDetached(command: string, args: string[]) {
+	const executor = new SystemActionExecutor('linux', true, {
+		wslPathConverter: async filePath => {
+			convertedPaths.push(filePath);
+			return success('\\\\wsl.localhost\\Ubuntu\\tmp\\notes.md');
+		},
+		spawnDetached: async (command, args) => {
 			launched.push([command, args]);
 			return success(undefined);
-		}
-	}
-
-	const executor = new RecordingWslExecutor('linux', true, async filePath => {
-		convertedPaths.push(filePath);
-		return success('\\\\wsl.localhost\\Ubuntu\\tmp\\notes.md');
+		},
 	});
 
 	assert.deepEqual(await executor.execute({type: 'open_file', path: '/tmp/notes.md'}), success(undefined));
@@ -90,14 +104,13 @@ test('system action executor converts WSL file paths and skips already-Windows p
 
 test('system action executor returns WSL path conversion errors without spawning', async () => {
 	let spawned = false;
-	class RecordingWslExecutor extends SystemActionExecutor {
-		protected override async spawnDetached() {
+	const executor = new SystemActionExecutor('linux', true, {
+		wslPathConverter: async () => failure('Could not convert WSL path.'),
+		spawnDetached: async () => {
 			spawned = true;
 			return success(undefined);
-		}
-	}
-
-	const executor = new RecordingWslExecutor('linux', true, async () => failure('Could not convert WSL path.'));
+		},
+	});
 	assert.deepEqual(await executor.execute({type: 'open_file', path: '/tmp/missing.md'}), failure('Could not convert WSL path.'));
 	assert.equal(spawned, false);
 });

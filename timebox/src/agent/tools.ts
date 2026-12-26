@@ -1,5 +1,14 @@
 import {tool} from 'langchain';
-import {normalize, type Result, type TimerSnapshot, type Workflow, type WorkflowStore} from '../core/index.js';
+import {
+	errorMessage,
+	failure,
+	normalize,
+	success,
+	type Result,
+	type TimerSnapshot,
+	type Workflow,
+	type WorkflowStore,
+} from '../core/index.js';
 import {WORKFLOW_TOOL_DEFS, type WorkflowToolName} from './tool-definitions.js';
 
 /** State-changing workflow events emitted by agent tools so the TUI can reflect them live. */
@@ -200,20 +209,20 @@ export async function executeWorkflowTool(
 ): Promise<Result<string>> {
 	const target = tools.find(item => item.name === name);
 	if (!target) {
-		return {ok: false, message: `Unknown or disallowed tool: ${name}`};
+		return failure(`Unknown or disallowed tool: ${name}`);
 	}
 
 	const def = WORKFLOW_TOOL_DEFS[target.name];
 	const parsed = def.schema.safeParse(args);
 	if (!parsed.success) {
-		return {ok: false, message: `Invalid arguments for ${name}: ${parsed.error.message}`};
+		return failure(`Invalid arguments for ${name}: ${parsed.error.message}`);
 	}
 
 	try {
 		const invocable = target as unknown as {invoke: (input: unknown) => Promise<unknown>};
 		const output = await invocable.invoke(parsed.data);
-		return {ok: true, value: typeof output === 'string' ? output : JSON.stringify(output)};
+		return success(typeof output === 'string' ? output : JSON.stringify(output));
 	} catch (error) {
-		return {ok: false, message: error instanceof Error ? error.message : String(error)};
+		return failure(errorMessage(error));
 	}
 }

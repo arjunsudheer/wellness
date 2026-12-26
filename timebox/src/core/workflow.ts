@@ -1,27 +1,9 @@
+import {z} from 'zod';
 import {failure, success, type Result} from './result.js';
 
-export type Workflow = {
-	schema_version: 1;
-	name: string;
-	duration_minutes: number;
-	apps: string[];
-	web_urls: string[];
-	files: string[];
-	is_run: boolean;
-};
-
-export type WorkflowInput = {
-	name: string;
-	durationMinutes: number;
-	apps: string[];
-	webUrls: string[];
-	files: string[];
-};
-
-export type WorkflowAction =
-	| {type: 'open_app'; app: string}
-	| {type: 'open_url'; url: string}
-	| {type: 'open_file'; path: string};
+export const NORMALIZED_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const NORMALIZED_NAME_ERROR =
+	'Workflow name must use lowercase letters, numbers, and single hyphens between words.';
 
 /**
  * Converts a workflow name to its canonical lowercase, hyphenated form.
@@ -30,13 +12,103 @@ export type WorkflowAction =
  */
 export function normalize(name: string): Result<string> {
 	const normalized = name.trim().toLowerCase().replace(/\s+/g, '-');
-	if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(normalized)) {
-		return failure(
-			'Workflow name must use lowercase letters, numbers, and single hyphens between words.',
-		);
+	if (!NORMALIZED_NAME_PATTERN.test(normalized)) {
+		return failure(NORMALIZED_NAME_ERROR);
 	}
 
 	return success(normalized);
+}
+
+/** Creates a Zod schema for a non-empty list of strings with user-facing item errors. */
+function stringListSchema(label: string) {
+	return z.array(
+		z.string({error: `${label} item must be a non-empty string.`}).refine(
+			item => item.trim().length > 0,
+			{error: `${label} item must be a non-empty string.`},
+		),
+		{error: `${label} must be a list of strings.`},
+	);
+}
+
+const durationSchema = z
+	.number({error: 'Workflow time must be a positive whole number of minutes.'})
+	.int({error: 'Workflow time must be a positive whole number of minutes.'})
+	.positive({error: 'Workflow time must be a positive whole number of minutes.'});
+
+const normalizedInputNameSchema = z
+	.string({error: 'workflow name must be a non-empty string.'})
+	.transform((value, context) => {
+		const normalized = normalize(value);
+		if (!normalized.ok) {
+			context.addIssue({
+				code: 'custom',
+				message: normalized.message,
+			});
+			return z.NEVER;
+		}
+
+		return normalized.value;
+	});
+
+const storedNameSchema = z
+	.string({error: 'Stored workflow name must already be normalized.'})
+	.regex(NORMALIZED_NAME_PATTERN, {
+		error: 'Stored workflow name must already be normalized.',
+	});
+
+const workflowInputSchema = z.strictObject({
+	name: normalizedInputNameSchema,
+	durationMinutes: durationSchema,
+	apps: stringListSchema('apps'),
+	webUrls: stringListSchema('web URLs'),
+	files: stringListSchema('files'),
+});
+
+const workflowSchema = z.strictObject({
+	schema_version: z.literal(1, {error: 'Workflow must use schema_version 1.'}),
+	name: storedNameSchema,
+	duration_minutes: durationSchema,
+	apps: stringListSchema('apps'),
+	web_urls: stringListSchema('web URLs'),
+	files: stringListSchema('files'),
+	is_run: z.boolean({error: 'Workflow is_run must be a boolean.'}),
+});
+
+export type Workflow = z.infer<typeof workflowSchema>;
+
+export type WorkflowInput = z.infer<typeof workflowInputSchema>;
+
+export type WorkflowAction =
+	| {type: 'open_app'; app: string}
+	| {type: 'open_url'; url: string}
+	| {type: 'open_file'; path: string};
+
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+	apps: 'apps',
+	webUrls: 'web URLs',
+	web_urls: 'web URLs',
+	files: 'files',
+};
+
+/** Formats the first Zod validation issue into a concise user-facing error message. */
+function formatZodIssue(error: z.ZodError, objectLabel: string): string {
+	const issue = error.issues[0];
+	if (!issue) return `Invalid ${objectLabel}.`;
+	if (issue.code === 'unrecognized_keys' && issue.keys[0]) {
+		return `${objectLabel} contains unsupported field '${issue.keys[0]}'.`;
+	}
+
+	if (issue.path.length === 0 && issue.code === 'invalid_type') {
+		return `${objectLabel} must be an object.`;
+	}
+
+	if (issue.path.length === 2 && typeof issue.path[1] === 'number') {
+		const field = String(issue.path[0]);
+		const label = FIELD_LABELS[field] ?? field;
+		return `${label} item ${issue.path[1] + 1} must be a non-empty string.`;
+	}
+
+	return issue.message;
 }
 
 /**
@@ -45,34 +117,12 @@ export function normalize(name: string): Result<string> {
  * @returns Normalized workflow input, or a message for the first invalid field.
  */
 export function validateWorkflowInput(value: unknown): Result<WorkflowInput> {
-	if (!isRecord(value)) return failure('Workflow input must be an object.');
-	const keysResult = validateAllowedKeys(
-		value,
-		['name', 'durationMinutes', 'apps', 'webUrls', 'files'],
-		'workflow input',
-	);
-	if (!keysResult.ok) return keysResult;
+	const parsed = workflowInputSchema.safeParse(value);
+	if (!parsed.success) {
+		return failure(formatZodIssue(parsed.error, 'workflow input'));
+	}
 
-	const rawName = requiredString(value['name'], 'workflow name');
-	if (!rawName.ok) return rawName;
-	const name = normalize(rawName.value);
-	if (!name.ok) return name;
-	const duration = validateDuration(value['durationMinutes']);
-	if (!duration.ok) return duration;
-	const apps = validateStringList(value['apps'], 'apps');
-	if (!apps.ok) return apps;
-	const webUrls = validateStringList(value['webUrls'], 'web URLs');
-	if (!webUrls.ok) return webUrls;
-	const files = validateStringList(value['files'], 'files');
-	if (!files.ok) return files;
-
-	return success({
-		name: name.value,
-		durationMinutes: duration.value,
-		apps: apps.value,
-		webUrls: webUrls.value,
-		files: files.value,
-	});
+	return success(parsed.data);
 }
 
 /**
@@ -81,81 +131,10 @@ export function validateWorkflowInput(value: unknown): Result<WorkflowInput> {
  * @returns Validated workflow, or a message describing its schema error.
  */
 export function validateWorkflow(value: unknown): Result<Workflow> {
-	if (!isRecord(value) || value['schema_version'] !== 1) {
-		return failure('Workflow must use schema_version 1.');
+	const parsed = workflowSchema.safeParse(value);
+	if (!parsed.success) {
+		return failure(formatZodIssue(parsed.error, 'workflow'));
 	}
-	const keysResult = validateAllowedKeys(
-		value,
-		['schema_version', 'name', 'duration_minutes', 'apps', 'web_urls', 'files', 'is_run'],
-		'workflow',
-	);
-	if (!keysResult.ok) return keysResult;
-	const input = validateWorkflowInput({
-		name: value['name'],
-		durationMinutes: value['duration_minutes'],
-		apps: value['apps'],
-		webUrls: value['web_urls'],
-		files: value['files'],
-	});
-	if (!input.ok) return input;
-	if (input.value.name !== value['name']) {
-		return failure('Stored workflow name must already be normalized.');
-	}
-	if (typeof value['is_run'] !== 'boolean') {
-		return failure('Workflow is_run must be a boolean.');
-	}
-	return success({
-		schema_version: 1,
-		name: input.value.name,
-		duration_minutes: input.value.durationMinutes,
-		apps: input.value.apps,
-		web_urls: input.value.webUrls,
-		files: input.value.files,
-		is_run: value['is_run'],
-	});
-}
 
-/** Checks that a duration is a positive whole number of minutes. */
-function validateDuration(value: unknown): Result<number> {
-	if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-		return failure('Workflow time must be a positive whole number of minutes.');
-	}
-	return success(value);
-}
-
-/** Checks that a value is an array of non-empty strings. */
-function validateStringList(value: unknown, label: string): Result<string[]> {
-	if (!Array.isArray(value)) return failure(`${label} must be a list of strings.`);
-	for (const [index, item] of value.entries()) {
-		if (typeof item !== 'string' || item.trim().length === 0) {
-			return failure(`${label} item ${index + 1} must be a non-empty string.`);
-		}
-	}
-	return success(value);
-}
-
-/** Checks that a required field contains a non-empty string. */
-function requiredString(value: unknown, label: string): Result<string> {
-	if (typeof value !== 'string' || value.trim().length === 0) {
-		return failure(`${label} must be a non-empty string.`);
-	}
-	return success(value);
-}
-
-/** Rejects object properties outside a schema's allowed key set. */
-function validateAllowedKeys(
-	value: Record<string, unknown>,
-	allowedKeys: string[],
-	label: string,
-): Result<void> {
-	const allowed = new Set(allowedKeys);
-	const unknown = Object.keys(value).find(key => !allowed.has(key));
-	return unknown
-		? failure(`${label} contains unsupported field '${unknown}'.`)
-		: success(undefined);
-}
-
-/** Narrows a non-null, non-array object to a record. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
+	return success(parsed.data);
 }

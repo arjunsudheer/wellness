@@ -61,48 +61,47 @@ All settings are optional and can be passed to `./install.sh` or set in your she
 | `TIMEBOX_LLM_API_KEY`     | `not-needed`                | Optional API key for the LLM server (stored in plaintext in your shell startup file if passed to `install.sh`).                                       |
 | `TIMEBOX_LLM_TEMPERATURE` | `0`                         | Sampling temperature for the agent.                                                                                                                   |
 
-For local setups, running `timebox` automatically starts `llama serve` on the configured port (reusing an already-healthy server if one is running) and stops it when you exit. Inside the sandbox container, localhost URLs are automatically rewritten to `host.docker.internal`.
-
 ## Using Timebox
 
-Your daily workflow status (`Run today:` / `Not run yet:`) appears when you launch Timebox and whenever a workflow finishes or is stopped (which clears the transcript and input box first).
+After installing, launch the app from any terminal with:
 
-### Commands
+```sh
+timebox
+```
 
-Workflows:
+### Getting started
 
-- `/show [name]` — view a specific workflow's details and status, or omit the name to list all workflows grouped by complete vs. incomplete
-- `/create` — interactively create a workflow (name, duration in minutes, apps, web URLs, and files; type `/cancel` to abort)
-- `/delete <name>` — remove a workflow
-- `/run <name>` — mark a workflow complete for today, open its apps/URLs/files, and start its timer
-
-While a workflow is running:
-
-- `/alerts <on|off>` — turn the 5-minute and 1-minute reminders on or off
-- `/stop` — stop the current workflow and return to the status view
-
-Other:
-
-- `/quit` — close Timebox (`Ctrl+C` also exits)
-
-### Chatting with the agent
-
-Anything entered without a leading `/` is sent to the local AI agent (shown as `agent ›`, with `AGENT idle` / `thinking` in the status bar). The agent runs inside a hardened, read-only Docker container with no host volume mounts—it cannot access your files or apps directly and instead sends allowlisted tool calls back to Timebox to manage workflows and timers safely.
-
-### Tips
-
-- Workflow names are stored in lowercase with spaces replaced by hyphens (punctuation other than hyphens is rejected).
-- When entering lists during `/create`, separate items with spaces and double-quote file paths that contain spaces:
-  ```text
-  /tmp/notes.txt "/Users/me/My Files/outline.md"
-  ```
+- Run `/help` for the complete command reference.
+- Create your first workflow with `/create`.
 - Scroll the transcript with the arrow keys, `Page Up`/`Page Down`, `Home`/`End`, or your mouse wheel.
-- Starting a workflow marks `is_run` as `true` for the day (even if stopped early). It resets to `false` automatically at midnight.
-- **WSL users:** Timebox launches apps, URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux paths with `wslpath -w`. Use Windows executable names on `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
+- Run `/quit` to exit.
 
-## Workflow format
+### Slash commands vs. agent prompts
 
-Workflows are stored as JSON files at `~/.timebox/workflows/<name>.json` (or `$TIMEBOX_DATA_DIR/<name>.json`). You can edit them directly:
+Everything you enter into the input box takes one of two paths:
+
+- **Slash commands** (start with `/`): handled directly and deterministically by Timebox. Type `/help` inside the app to see the full list of available commands.
+- **Agent prompts** (no leading `/`): sent to the local AI agent which understands natural language and can inspect, create, delete, start, stop, or configure workflows and reminders on your behalf.
+
+## Development
+
+- `npm run build` compiles TypeScript into `dist/`.
+- `npm test` builds and runs the unit tests across `src/core`, `src/agent`, and `src/tui`.
+- `npm run eval` runs the agent evaluation suite against `llama serve` using an isolated temporary workflow directory.
+- `npm start` runs the compiled TUI directly (`node dist/tui/cli.js`).
+- To rebuild just the agent sandbox image: `docker build -f Dockerfile.agent -t timebox-agent:latest .`
+
+Project layout:
+
+- `src/core` — workflow model, JSON store, runner, timer clock, daily reset script (`reset-status.ts`), and tests
+- `src/agent` — LangChain JS ReAct agent, allowlisted tools, Docker sandbox client/worker, and `llama serve` lifecycle manager
+- `src/tui` — Ink terminal UI, slash-command dispatcher, formatters, hooks, and component-scoped tests
+
+## How Timebox Works
+
+### Workflow format
+
+Workflows are stored as plain JSON files at `~/.timebox/workflows/<name>.json` (or `$TIMEBOX_DATA_DIR/<name>.json`). Keeping each workflow as its own human-readable file avoids a database dependency and lets you edit existing workflows directly in any editor—there is intentionally no in-app edit command:
 
 ```json
 {
@@ -116,20 +115,31 @@ Workflows are stored as JSON files at `~/.timebox/workflows/<name>.json` (or `$T
 }
 ```
 
-## Development
+- **Naming:** workflow names are normalized to lowercase with spaces replaced by single hyphens (punctuation other than hyphens is rejected), keeping filenames portable and predictable.
+- **Lists in `/create`:** items are space-separated; wrap paths containing spaces in double quotes:
 
-```sh
-cd timebox
-npm install
-npm run build
-npm test
-npm run eval
-npm start
-```
+  ```text
+  /tmp/notes.txt "/Users/me/My Files/outline.md"
+  ```
 
-- `npm run eval` runs the agent evaluation suite against `llama serve` using an isolated temporary workflow directory.
-- To rebuild just the agent sandbox image: `docker build -f Dockerfile.agent -t timebox-agent:latest .`
-- Project layout:
-  - `src/core` — workflow model, JSON store, runner, daily reset script (`reset-status.ts`), and tests
-  - `src/agent` — LangChain JS ReAct agent, allowlisted tools, Docker sandbox client/worker, and `llama serve` lifecycle manager
-  - `src/tui` — Ink terminal UI and command/formatting helpers
+- **Schema validation:** reads and writes validate `schema_version: 1`, allowed keys, positive integer durations, and matching filenames. Updates are written atomically via a temporary sibling file and rename.
+
+### Completion tracking & daily reset
+
+Starting a workflow sets `is_run` to `true` immediately (even if you stop the timer early) so starting the session counts as running it for the day. A `systemd` user timer (`timebox-reset.timer`) invokes `dist/core/reset-status.js` daily at midnight to reset `is_run` back to `false` across all workflows.
+
+### Sandboxed AI agent
+
+The LangChain ReAct agent runs inside a hardened, read-only Docker container (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, memory/PID limits, and no host volume mounts). Because the container has no direct access to your filesystem or desktop, it sends JSON tool calls over `stdio` back to the host Timebox process, where only allowlisted, Zod-validated workflow tools can execute. The container is spawned lazily on your first agent message so TUI startup stays fast.
+
+### Local LLM lifecycle
+
+When `TIMEBOX_LLM_BASE_URL` points to localhost, `timebox` automatically launches `llama serve` on the configured port (reusing an already-healthy server without killing it on exit) and stops any server it started when you quit. Loopback URLs are rewritten to `host.docker.internal` inside the Docker container so the sandbox can reach the host model server.
+
+### App launching & WSL support
+
+Workflow actions launch detached via OS-native commands (`open` on macOS, `xdg-open` on Linux, `explorer.exe` on Windows) before the countdown timer starts. Inside WSL, Timebox launches apps, URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux paths with `wslpath -w`. Because of that, WSL users should specify Windows executable names on `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
+
+### Terminal UI behavior
+
+The TUI runs in the terminal's alternate screen buffer and enables xterm alternate scroll mode so mouse-wheel events translate to arrow-key scrolling. Status updates append to the transcript instead of wiping prior messages or interrupting an in-progress draft or `/create` prompt. Timer updates are polled every second but only trigger re-renders when the visible whole-minute count or state flag changes.
