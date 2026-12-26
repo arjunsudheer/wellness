@@ -2,7 +2,6 @@ import {Box, Text} from 'ink';
 import type {TimerSnapshot} from '../core/index.js';
 
 type StatusBarProps = {
-	workflowName: string;
 	agentBusy: boolean;
 	timerSnapshot: TimerSnapshot;
 };
@@ -11,13 +10,8 @@ type StatusBarProps = {
  * Renders the single-row status bar spaced across the terminal width with `justifyContent="space-between"`.
  * Shows the active workflow, agent state, remaining whole minutes, and alert toggle.
  */
-export function StatusBar({
-	workflowName,
-	agentBusy,
-	timerSnapshot,
-}: StatusBarProps) {
-	// Prefer React state while a workflow is launching, then fall back to the timer snapshot before showing `idle`.
-	const workflowStatus = workflowName || timerSnapshot.workflow || 'idle';
+export function StatusBar({agentBusy, timerSnapshot}: StatusBarProps) {
+	const workflowStatus = timerSnapshot.workflow || 'idle';
 
 	return (
 		<Box paddingX={1} justifyContent="space-between">
@@ -51,12 +45,17 @@ export function StatusBar({
 	);
 }
 
+/** Converts remaining seconds to a non-negative whole-minute readout rounded up. */
+export function remainingWholeMinutes(seconds: number): number {
+	return Math.max(0, Math.ceil(seconds / 60));
+}
+
 /**
  * Formats remaining timer seconds rounded up to whole minutes.
  * @param seconds Non-negative remaining seconds.
  * @returns Timer display string such as `29 minutes` or `1 minute`.
  */
 export function formatMinutes(seconds: number): string {
-	const minutes = Math.max(0, Math.ceil(seconds / 60));
+	const minutes = remainingWholeMinutes(seconds);
 	return `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }

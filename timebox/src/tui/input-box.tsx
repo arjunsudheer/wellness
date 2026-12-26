@@ -1,5 +1,5 @@
-import type {Dispatch, SetStateAction} from 'react';
-import {Box, Text, useInput} from 'ink';
+import {useRef, type Dispatch, type SetStateAction} from 'react';
+import {Box, Text, useInput, usePaste} from 'ink';
 
 type InputBoxProps = {
 	value: string;
@@ -9,8 +9,8 @@ type InputBoxProps = {
 };
 
 /**
- * Renders the 3-row rounded-border command input box and handles text entry, deletion, and submit keys.
- * Runs as a controlled component so `App` can clear the draft when a workflow finishes or check if it is empty.
+ * Renders the 3-row rounded-border command input box and handles text entry, paste, deletion, and submit keys.
+ * Runs as a controlled component so `App` can inspect whether the draft is empty.
  */
 export function InputBox({
 	value,
@@ -18,21 +18,38 @@ export function InputBox({
 	onChange,
 	onSubmit,
 }: InputBoxProps) {
-	// Use functional updaters so rapid keypresses within a single frame do not overwrite each other.
+	// Mirror the latest draft synchronously so rapid keystrokes followed by Enter in one frame never submit stale text.
+	const latestValueRef = useRef(value);
+	latestValueRef.current = value;
+
+	const updateValue = (updater: (current: string) => string) => {
+		const next = updater(latestValueRef.current);
+		latestValueRef.current = next;
+		onChange(next);
+	};
+
 	// Ctrl/Meta chords are ignored here so `App`'s `Ctrl+C` exit handler and terminal shortcuts keep working.
 	useInput((character, key) => {
 		if (key.return) {
+			const submitted = latestValueRef.current;
+			latestValueRef.current = '';
 			onChange('');
-			onSubmit(value);
+			onSubmit(submitted);
 			return;
 		}
 		if (key.backspace || key.delete) {
-			onChange(current => current.slice(0, -1));
+			updateValue(current => current.slice(0, -1));
 			return;
 		}
 		if (!key.ctrl && !key.meta && character) {
-			onChange(current => current + character);
+			updateValue(current => current + character);
 		}
+	});
+
+	// Keep pasted text on a single line to match the single-line command prompt.
+	usePaste(text => {
+		const flattened = text.replace(/\r\n|\r|\n/g, ' ');
+		if (flattened) updateValue(current => current + flattened);
 	});
 
 	return (
@@ -40,7 +57,7 @@ export function InputBox({
 			<Text color="green" bold>
 				›{' '}
 			</Text>
-			<Text {...(value ? {} : {color: 'gray'})} wrap="truncate">
+			<Text {...(value ? {} : {color: 'gray'})} wrap="truncate-start">
 				{value || placeholder}
 			</Text>
 			<Text color="gray">▌</Text>

@@ -1,9 +1,9 @@
-import type {Workflow} from '../core/workflow.js';
+import type {Workflow} from '../core/index.js';
 
-export const STATUS_SECTION_TITLES: ReadonlySet<string> = new Set([
-	'Run today:',
-	'Not run yet:',
-]);
+export type FormattedMessage = {
+	text: string;
+	boldLineNumbers?: ReadonlySet<number>;
+};
 
 /**
  * Formats a workflow as a readable heading, time limit, and item lists.
@@ -23,36 +23,64 @@ export function formatWorkflow(workflow: Workflow): string {
 
 /** Formats workflows grouped by whether they have been run today. */
 export function formatStatus(workflows: Workflow[]): string {
-	const runToday = workflows
-		.filter(workflow => workflow.is_run)
-		.map(workflow => `- ${workflow.name}`);
-	const notRun = workflows
-		.filter(workflow => !workflow.is_run)
-		.map(workflow => `- ${workflow.name}`);
-	return [
-		'Run today:',
-		...(runToday.length ? runToday : ['(none)']),
-		'',
-		'Not run yet:',
-		...(notRun.length ? notRun : ['(none)']),
-	].join('\n');
+	return formatStatusMessage(workflows).text;
+}
+
+/** Formats workflows grouped by completion status along with bold section header line indices. */
+export function formatStatusMessage(workflows: Workflow[]): FormattedMessage {
+	return formatGroupedMessage(workflows, workflow => `- ${workflow.name}`, '\n');
 }
 
 /** Formats all workflows with full details grouped by whether they have been run today. */
 export function formatWorkflowList(workflows: Workflow[]): string {
-	const runToday = workflows
-		.filter(workflow => workflow.is_run)
-		.map(workflow => formatWorkflow(workflow));
-	const notRun = workflows
-		.filter(workflow => !workflow.is_run)
-		.map(workflow => formatWorkflow(workflow));
-	return [
+	return formatWorkflowListMessage(workflows).text;
+}
+
+/** Formats all workflows with full details along with bold section header line indices. */
+export function formatWorkflowListMessage(
+	workflows: Workflow[],
+): FormattedMessage {
+	return formatGroupedMessage(workflows, formatWorkflow, '\n\n');
+}
+
+/** Groups workflows by completion status for display. */
+function groupByRunStatus(workflows: Workflow[]): {
+	runToday: Workflow[];
+	notRun: Workflow[];
+} {
+	const runToday: Workflow[] = [];
+	const notRun: Workflow[] = [];
+	for (const workflow of workflows) {
+		if (workflow.is_run) runToday.push(workflow);
+		else notRun.push(workflow);
+	}
+	return {runToday, notRun};
+}
+
+/** Formats grouped workflow sections and records the exact line indices of their headings. */
+function formatGroupedMessage(
+	workflows: Workflow[],
+	formatEntry: (workflow: Workflow) => string,
+	separator: string,
+): FormattedMessage {
+	const {runToday, notRun} = groupByRunStatus(workflows);
+	const runTodayBody = runToday.length
+		? runToday.map(formatEntry).join(separator).split('\n')
+		: ['(none)'];
+	const notRunBody = notRun.length
+		? notRun.map(formatEntry).join(separator).split('\n')
+		: ['(none)'];
+	const lines = [
 		'Run today:',
-		...(runToday.length ? [runToday.join('\n\n')] : ['(none)']),
+		...runTodayBody,
 		'',
 		'Not run yet:',
-		...(notRun.length ? [notRun.join('\n\n')] : ['(none)']),
-	].join('\n');
+		...notRunBody,
+	];
+	return {
+		text: lines.join('\n'),
+		boldLineNumbers: new Set([0, 2 + runTodayBody.length]),
+	};
 }
 
 /** Joins list items with commas or displays `(none)` for an empty list. */

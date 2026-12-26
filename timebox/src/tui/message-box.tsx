@@ -5,7 +5,7 @@ export type Message = {
 	id: number;
 	role: 'you' | 'timebox' | 'agent';
 	text: string;
-	boldLines?: ReadonlySet<string>;
+	boldLineNumbers?: ReadonlySet<number>;
 };
 
 type TranscriptLine = {
@@ -29,7 +29,7 @@ type MessageBoxProps = {
  * Layout: a flexible row holding the wrapped transcript lines next to a 1-column scrollbar,
  * followed by a 1-row divider that doubles as the scroll hint on overflow.
  * Handles arrow, Page Up/Down, and optional Home/End scrolling and jumps to the bottom
- * whenever a new message arrives or the transcript is replaced.
+ * whenever a new message arrives.
  */
 export function MessageBox({
 	messages,
@@ -173,7 +173,7 @@ export function buildTranscriptLines(
 		if (message.role === 'timebox' || message.role === 'agent') {
 			lines.push({
 				key: `gap-${message.id}`,
-				role: 'timebox',
+				role: message.role,
 				text: ' ',
 				first: false,
 			});
@@ -183,7 +183,7 @@ export function buildTranscriptLines(
 }
 
 /**
- * Wraps a transcript message to the available width while preserving its speaker label.
+ * Wraps a transcript message to the available width while preserving its speaker label and whitespace.
  * @param message Transcript entry to wrap.
  * @param width Available text columns.
  * @returns Display lines with stable keys and role metadata.
@@ -191,24 +191,9 @@ export function buildTranscriptLines(
 export function wrapMessage(message: Message, width: number): TranscriptLine[] {
 	const label = roleLabel(message.role);
 	const textWidth = Math.max(8, width - label.length);
-	const pieces = message.text.split('\n').flatMap(line => {
-		const bold = Boolean(message.boldLines?.has(line));
-		if (!line) return [{text: '', bold}];
-		const result: Array<{text: string; bold: boolean}> = [];
-		let current = '';
-		for (const word of line.split(/\s+/)) {
-			if (!word) continue;
-			for (const chunk of splitLongWord(word, textWidth)) {
-				if (current && current.length + chunk.length + 1 > textWidth) {
-					result.push({text: current, bold});
-					current = chunk;
-				} else {
-					current += `${current ? ' ' : ''}${chunk}`;
-				}
-			}
-		}
-		result.push({text: current, bold});
-		return result;
+	const pieces = message.text.split('\n').flatMap((line, lineNumber) => {
+		const bold = Boolean(message.boldLineNumbers?.has(lineNumber));
+		return wrapLine(line, textWidth).map(text => ({text, bold}));
 	});
 	return pieces.map((piece, index) => ({
 		key: `${message.id}-${index}`,
@@ -219,12 +204,57 @@ export function wrapMessage(message: Message, width: number): TranscriptLine[] {
 	}));
 }
 
-/** Breaks a single word that exceeds the available column width into line-sized chunks. */
+/** Wraps one logical line while preserving leading indentation and repeated inline spaces. */
+function wrapLine(line: string, textWidth: number): string[] {
+	if (!line) return [''];
+	const tokens = line.match(/\s+|\S+/g) ?? [];
+	const result: string[] = [];
+	let current = '';
+	let currentLength = 0;
+	let pendingSpace = '';
+	let pendingSpaceLength = 0;
+
+	for (const token of tokens) {
+		if (/^\s+$/.test(token)) {
+			if (!current) {
+				const indent = Array.from(token).slice(0, textWidth);
+				current = indent.join('');
+				currentLength = indent.length;
+			} else {
+				pendingSpace = token;
+				pendingSpaceLength = Array.from(token).length;
+			}
+			continue;
+		}
+		for (const chunk of splitLongWord(token, textWidth)) {
+			const chunkLength = Array.from(chunk).length;
+			if (
+				current &&
+				currentLength + pendingSpaceLength + chunkLength > textWidth
+			) {
+				result.push(current);
+				current = chunk;
+				currentLength = chunkLength;
+			} else {
+				current += pendingSpace + chunk;
+				currentLength += pendingSpaceLength + chunkLength;
+			}
+			pendingSpace = '';
+			pendingSpaceLength = 0;
+		}
+	}
+
+	result.push(current);
+	return result;
+}
+
+/** Breaks a single word exceeding `width` Unicode code points into line-sized chunks without splitting surrogate pairs. */
 function splitLongWord(word: string, width: number): string[] {
-	if (word.length <= width) return [word];
+	const codePoints = Array.from(word);
+	if (codePoints.length <= width) return [word];
 	const chunks: string[] = [];
-	for (let index = 0; index < word.length; index += width) {
-		chunks.push(word.slice(index, index + width));
+	for (let index = 0; index < codePoints.length; index += width) {
+		chunks.push(codePoints.slice(index, index + width).join(''));
 	}
 	return chunks;
 }

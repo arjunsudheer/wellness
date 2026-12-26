@@ -1,7 +1,7 @@
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {Box, useApp, useInput} from 'ink';
+import {Box, useApp, useInput, useWindowSize} from 'ink';
 import {WorkflowStore} from '../core/index.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
 import {InputBox} from './input-box.js';
@@ -10,9 +10,10 @@ import {StatusBar} from './status-bar.js';
 import {useAgentSession} from './use-agent-session.js';
 import {useWorkflowState} from './use-workflow-state.js';
 import {
+	applyCreatePromptAnswer,
 	CREATE_PROMPTS,
-	parsePromptLists,
-	validateCreatePromptAnswer,
+	createInitialCreateSession,
+	createSessionToInput,
 	type CreateSession,
 } from './workflow-prompts.js';
 
@@ -30,10 +31,7 @@ import {
  */
 export default function App() {
 	const {exit} = useApp();
-	const [size, setSize] = useState({
-		columns: process.stdout.columns ?? 80,
-		rows: process.stdout.rows ?? 24,
-	});
+	const size = useWindowSize();
 	const [input, setInput] = useState('');
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [createSession, setCreateSession] = useState<CreateSession>();
@@ -55,19 +53,6 @@ export default function App() {
 		};
 	}, []);
 
-	// Re-measure the terminal on resize so transcript wrapping and viewport height stay exact.
-	useEffect(() => {
-		const resize = () =>
-			setSize({
-				columns: process.stdout.columns ?? 80,
-				rows: process.stdout.rows ?? 24,
-			});
-		process.stdout.on('resize', resize);
-		return () => {
-			process.stdout.off('resize', resize);
-		};
-	}, []);
-
 	// Enable xterm alternate scroll mode so mouse-wheel events arrive as Up/Down arrows in the alternate screen.
 	useEffect(() => {
 		if (!process.stdout.isTTY) return;
@@ -78,18 +63,27 @@ export default function App() {
 	}, []);
 
 	const addMessage = useCallback(
-		(role: Message['role'], text: string, boldLines?: ReadonlySet<string>) => {
+		(
+			role: Message['role'],
+			text: string,
+			boldLineNumbers?: ReadonlySet<number>,
+		) => {
 			if (!mountedRef.current) return;
 			setMessages(previous => [
 				...previous,
-				{id: nextId.current++, role, text, ...(boldLines ? {boldLines} : {})},
+				{
+					id: nextId.current++,
+					role,
+					text,
+					...(boldLineNumbers ? {boldLineNumbers} : {}),
+				},
 			]);
 		},
 		[],
 	);
 	const respond = useCallback(
-		(text: string, boldLines?: ReadonlySet<string>) =>
-			addMessage('timebox', text, boldLines),
+		(text: string, boldLineNumbers?: ReadonlySet<number>) =>
+			addMessage('timebox', text, boldLineNumbers),
 		[addMessage],
 	);
 	const respondAgent = useCallback(
@@ -97,35 +91,34 @@ export default function App() {
 		[addMessage],
 	);
 
-	const showStatusScreen = useCallback(
-		async (prefix?: string, clearInput = false) => {
+	// Append the status summary without clearing prior transcript messages or active input drafts.
+	const appendStatusMessage = useCallback(
+		async (prefix?: string) => {
 			const statusMessage = await loadStatusMessage(store);
 			if (!mountedRef.current) return;
-			const nextMessages: Message[] = [];
+			const appended: Message[] = [];
 			if (prefix) {
-				nextMessages.push({
+				appended.push({
 					id: nextId.current++,
 					role: 'timebox',
 					text: prefix,
 				});
 			}
-			nextMessages.push({
+			appended.push({
 				id: nextId.current++,
 				role: 'timebox',
 				text: statusMessage.text,
-				...(statusMessage.boldLines
-					? {boldLines: statusMessage.boldLines}
+				...(statusMessage.boldLineNumbers
+					? {boldLineNumbers: statusMessage.boldLineNumbers}
 					: {}),
 			});
-			setMessages(nextMessages);
-			if (clearInput) setInput('');
+			setMessages(previous => [...previous, ...appended]);
 		},
 		[store],
 	);
 
-	// `useWorkflowState` owns the timer and runner; callbacks notify the transcript and reload status on completion.
+	// `useWorkflowState` owns the timer and runner; callbacks append alerts and status updates to the transcript.
 	const {
-		runningWorkflowName,
 		timerSnapshot,
 		startWorkflow,
 		setAlertsEnabled,
@@ -134,7 +127,7 @@ export default function App() {
 	} = useWorkflowState({
 		store,
 		onAlert: respond,
-		onWorkflowEnded: message => showStatusScreen(message, true),
+		onWorkflowEnded: message => appendStatusMessage(message),
 	});
 
 	// `useAgentSession` manages the local `llama serve` process and sandboxed Docker agent worker.
@@ -149,61 +142,57 @@ export default function App() {
 		onMessage: respondAgent,
 	});
 
-	// Populate the initial status screen once on mount.
+	// Populate the initial status message once on mount.
 	useEffect(() => {
-		void showStatusScreen(
+		void appendStatusMessage(
 			'Welcome to Timebox! Type /help for commands, or send a message to the agent.',
 		);
-	}, [showStatusScreen]);
+	}, [appendStatusMessage]);
 
 	const finishCreate = async (session: CreateSession) => {
-		const lists = parsePromptLists(session.values);
-		if (!lists.ok) {
-			respond(lists.message);
-			setCreateSession(undefined);
+		const inputResult = createSessionToInput(session);
+		if (!inputResult.ok) {
+			respond(inputResult.message);
+			if (mountedRef.current) setCreateSession(undefined);
 			return;
 		}
-		const result = await store.create({
-			name: session.values[0]!,
-			durationMinutes: Number(session.values[1]),
-			...lists.value,
-		});
+		const result = await store.create(inputResult.value);
 		if (!result.ok) respond(result.message);
 		else respond(`Workflow created: ${result.value.name}`);
-		setCreateSession(undefined);
+		if (mountedRef.current) setCreateSession(undefined);
 	};
 
 	const submitCreateAnswer = async (answer: string) => {
 		if (!createSession) return;
-		const validation = validateCreatePromptAnswer(createSession.index, answer);
-		if (!validation.ok) {
-			respond(
-				`Invalid ${CREATE_PROMPTS[createSession.index]?.toLowerCase()}: ${validation.message} Try again.`,
-			);
+		const step = CREATE_PROMPTS[createSession.index];
+		const updated = applyCreatePromptAnswer(createSession, answer);
+		if (!updated.ok) {
+			respond(`Invalid ${step?.label ?? 'answer'}: ${updated.message} Try again.`);
 			return;
 		}
-		const accepted = validation.value;
-		if (createSession.index === 0) {
-			const existing = await store.exists(accepted);
+		if (createSession.index === 0 && updated.value.name) {
+			const existing = await store.exists(updated.value.name);
 			if (!existing.ok) {
 				respond(existing.message);
 				return;
 			}
 			if (existing.value) {
 				respond(
-					`Invalid workflow name: Workflow '${accepted}' already exists. Try again.`,
+					`Invalid workflow name: Workflow '${updated.value.name}' already exists. Try again.`,
 				);
 				return;
 			}
 		}
-		const values = [...createSession.values, accepted];
 		if (createSession.index + 1 >= CREATE_PROMPTS.length) {
-			void finishCreate({values, index: createSession.index});
+			void finishCreate(updated.value);
 			return;
 		}
-		const next = {values, index: createSession.index + 1};
-		setCreateSession(next);
-		respond(`${CREATE_PROMPTS[next.index]} (or /cancel):`);
+		const next: CreateSession = {
+			...updated.value,
+			index: createSession.index + 1,
+		};
+		if (mountedRef.current) setCreateSession(next);
+		respond(`${CREATE_PROMPTS[next.index]?.prompt} (or /cancel):`);
 	};
 
 	const submit = async (raw: string) => {
@@ -229,7 +218,7 @@ export default function App() {
 		await handleSlashCommand(command, {
 			store,
 			respond,
-			startCreate: () => setCreateSession({values: [], index: 0}),
+			startCreate: () => setCreateSession(createInitialCreateSession()),
 			startWorkflow,
 			setAlertsEnabled,
 			stopWorkflow,
@@ -246,7 +235,7 @@ export default function App() {
 	// Reserve 5 rows for fixed chrome: 1-row divider + 1-row status bar + 3-row bordered input box.
 	const viewportHeight = Math.max(3, size.rows - 5);
 	const placeholder = createSession
-		? `Answer: ${CREATE_PROMPTS[createSession.index]} (or /cancel)`
+		? `Answer: ${CREATE_PROMPTS[createSession.index]?.prompt} (or /cancel)`
 		: agentBusy
 			? 'Agent is thinking...'
 			: 'Message or /command';
@@ -260,11 +249,7 @@ export default function App() {
 				viewportHeight={viewportHeight}
 				allowHomeEndScroll={!input}
 			/>
-			<StatusBar
-				workflowName={runningWorkflowName}
-				agentBusy={agentBusy}
-				timerSnapshot={timerSnapshot}
-			/>
+			<StatusBar agentBusy={agentBusy} timerSnapshot={timerSnapshot} />
 			<InputBox
 				value={input}
 				placeholder={placeholder}

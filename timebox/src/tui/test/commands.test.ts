@@ -2,22 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	handleSlashCommand,
-	HELP_SECTION_TITLES,
+	helpText,
 	loadStatusMessage,
 	type CommandContext,
 } from '../commands.js';
-import {STATUS_SECTION_TITLES} from '../workflow-format.js';
-import {WorkflowStore} from '../../core/index.js';
-import {failure, success} from '../../core/result.js';
+import {failure, success, WorkflowStore} from '../../core/index.js';
 import {withTempDirectory, workflowInput} from '../../core/test/helpers.js';
 
 function createContext(store: CommandContext['store']) {
-	const responses: Array<{text: string; boldLines?: ReadonlySet<string>}> = [];
+	const responses: Array<{
+		text: string;
+		boldLineNumbers?: ReadonlySet<number>;
+	}> = [];
 	const calls: string[] = [];
 	const context: CommandContext = {
 		store,
-		respond(text, boldLines) {
-			responses.push(boldLines ? {text, boldLines} : {text});
+		respond(text, boldLineNumbers) {
+			responses.push(boldLineNumbers ? {text, boldLineNumbers} : {text});
 		},
 		startCreate() {
 			calls.push('startCreate');
@@ -52,7 +53,16 @@ test('handleSlashCommand dispatches help, create, alerts, quit, and unknown comm
 		const {context, responses, calls} = createContext(store);
 
 		await handleSlashCommand('/help', context);
-		assert.equal(responses[0]?.boldLines, HELP_SECTION_TITLES);
+		const helpLines = responses[0]?.text.split('\n') ?? [];
+		const boldHelpLines = [...(responses[0]?.boldLineNumbers ?? [])].map(
+			index => helpLines[index],
+		);
+		assert.deepEqual(boldHelpLines, [
+			'Workflows:',
+			'While a workflow is running:',
+			'Editing workflows:',
+			'Other:',
+		]);
 
 		await handleSlashCommand('/create', context);
 		assert.ok(calls.includes('startCreate'));
@@ -73,7 +83,24 @@ test('handleSlashCommand dispatches help, create, alerts, quit, and unknown comm
 	});
 });
 
-test('loadStatusMessage handles empty store and groups saved workflows', async () => {
+test('handleSlashCommand normalizes workflow names for show, run, and delete', async () => {
+	await withTempDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		await store.create(workflowInput('Deep Work'));
+		const {context, responses, calls} = createContext(store);
+
+		await handleSlashCommand('/show Deep Work', context);
+		assert.match(responses[0]?.text ?? '', /^deep-work\n/);
+
+		await handleSlashCommand('/run Deep Work', context);
+		assert.ok(calls.includes('startWorkflow:deep-work'));
+
+		await handleSlashCommand('/delete Deep Work', context);
+		assert.equal(responses[2]?.text, 'Deleted workflow deep-work.');
+	});
+});
+
+test('loadStatusMessage handles empty store and returns bold heading indices', async () => {
 	await withTempDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		const empty = await loadStatusMessage(store);
@@ -81,7 +108,34 @@ test('loadStatusMessage handles empty store and groups saved workflows', async (
 
 		await store.create(workflowInput('morning'));
 		const populated = await loadStatusMessage(store);
-		assert.equal(populated.boldLines, STATUS_SECTION_TITLES);
+		const lines = populated.text.split('\n');
+		const boldLines = [...(populated.boldLineNumbers ?? [])].map(
+			index => lines[index],
+		);
+		assert.deepEqual(boldLines, ['Run today:', 'Not run yet:']);
 		assert.match(populated.text, /Not run yet:\n- morning/);
 	});
+});
+
+test('helpText uses /show and reflects the simplified command set and manual JSON editing instructions', () => {
+	const text = helpText();
+	assert.match(text, /Workflows:/);
+	assert.match(text, /While a workflow is running:/);
+	assert.match(text, /Editing workflows:/);
+	assert.match(text, /~\/\.timebox\/workflows\/<name>\.json/);
+	assert.match(text, /\/show <name>/);
+	assert.match(text, /\/create/);
+	assert.match(text, /\/delete <name>/);
+	assert.match(text, /\/run <name>/);
+	assert.match(text, /\/alerts <on\|off>/);
+	assert.match(text, /\/stop/);
+	assert.match(text, /\/quit/);
+	for (const removed of ['/list', '/status', '/edit', '/add ', '/mute', '/unmute']) {
+		assert.equal(
+			text.includes(removed),
+			false,
+			`Expected helpText not to include '${removed}'`,
+		);
+	}
+	assert.doesNotMatch(text, /^\/cancel:/m);
 });

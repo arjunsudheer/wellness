@@ -15,3 +15,19 @@ test('list returns sorted workflow filenames without parsing JSON or showing ext
 		assert.deepEqual(expectValue(await store.listNames()), ['alpha', 'old-format', 'zeta']);
 	});
 });
+
+test('readAll returns sorted validated workflows and fails on invalid JSON', async () => {
+	await withTempDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		expectValue(await store.create(workflowInput('Zeta')));
+		expectValue(await store.create(workflowInput('Alpha')));
+		assert.deepEqual(
+			expectValue(await store.readAll()).map(item => item.name),
+			['alpha', 'zeta'],
+		);
+
+		await writeFile(path.join(directory, 'broken.json'), '{not-json');
+		const failed = await store.readAll();
+		assert.equal(failed.ok, false);
+	});
+});

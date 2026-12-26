@@ -35,7 +35,7 @@ export async function runWorkflow(
 	return waitForTimer(workflow);
 }
 
-/** Shared countdown state used by both terminal front ends. */
+/** Countdown state for an active workflow timer. */
 export class WorkflowClock {
 	private activeWorkflow = '';
 	private endTime = 0;

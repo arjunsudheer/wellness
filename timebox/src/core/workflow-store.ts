@@ -41,6 +41,19 @@ export class WorkflowStore {
 	}
 
 	/**
+	 * Reads and validates all stored workflows in sorted name order.
+	 * @returns Validated workflows, or the first listing, read, JSON, or schema error.
+	 */
+	async readAll(): Promise<Result<Workflow[]>> {
+		const listed = await this.listNames();
+		if (!listed.ok) return listed;
+		const results = await Promise.all(listed.value.map(name => this.read(name)));
+		const failed = results.find(result => !result.ok);
+		if (failed && !failed.ok) return failed;
+		return success(results.flatMap(result => (result.ok ? [result.value] : [])));
+	}
+
+	/**
 	 * Reads and validates one current-schema workflow.
 	 * @param name Exact normalized workflow name and filename stem.
 	 * @returns The validated workflow, or a message for an invalid name, missing file, malformed JSON, or invalid schema.

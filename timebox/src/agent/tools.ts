@@ -26,16 +26,6 @@ function json(value: unknown): string {
 	return JSON.stringify(value);
 }
 
-/** Reads all workflows listed in the store in sorted name order. */
-async function readAllWorkflows(store: WorkflowStore): Promise<Result<Workflow[]>> {
-	const listed = await store.listNames();
-	if (!listed.ok) return listed;
-	const results = await Promise.all(listed.value.map(async name => store.read(name)));
-	const failed = results.find(result => !result.ok);
-	if (failed && !failed.ok) return failed;
-	return {ok: true, value: results.flatMap(result => (result.ok ? [result.value] : []))};
-}
-
 /**
  * Creates the full set of LangChain workflow tools matching the TUI's workflow actions.
  * Tools return readable error messages instead of throwing so the ReAct loop can recover cleanly.
@@ -45,7 +35,7 @@ async function readAllWorkflows(store: WorkflowStore): Promise<Result<Workflow[]
 export function createWorkflowTools(host: WorkflowAgentHost) {
 	const getWorkflowStatusTool = tool(
 		async () => {
-			const workflows = await readAllWorkflows(host.store);
+			const workflows = await host.store.readAll();
 			if (!workflows.ok) return `Error reading workflow status: ${workflows.message}`;
 			const runToday = workflows.value.filter(workflow => workflow.is_run).map(workflow => workflow.name);
 			const notRunYet = workflows.value.filter(workflow => !workflow.is_run).map(workflow => workflow.name);
@@ -62,7 +52,7 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 	const showWorkflowTool = tool(
 		async ({name}) => {
 			if (!name?.trim()) {
-				const workflows = await readAllWorkflows(host.store);
+				const workflows = await host.store.readAll();
 				if (!workflows.ok) return `Error reading workflows: ${workflows.message}`;
 				const runToday = workflows.value.filter(workflow => workflow.is_run);
 				const notRunYet = workflows.value.filter(workflow => !workflow.is_run);

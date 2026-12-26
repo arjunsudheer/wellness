@@ -50,16 +50,14 @@ export function useAgentSession({host, onMessage}: UseAgentSessionOptions) {
 		};
 	}, []);
 
-	// Track mount lifetime so in-flight agent replies do not call state setters after unmount.
+	// Start `llama serve` eagerly on mount and tear down the server and sandbox on unmount.
 	useEffect(() => {
-		let active = true;
 		void llamaServer.ensureReady().then(result => {
 			// Skip printing here if a submitted message is already awaiting ensureReady() and will report it.
-			if (!active || result.ok || agentBusyRef.current) return;
+			if (!mountedRef.current || result.ok || agentBusyRef.current) return;
 			onMessageRef.current(result.message);
 		});
 		return () => {
-			active = false;
 			agent.dispose?.();
 			llamaServer.stop();
 		};
@@ -67,7 +65,9 @@ export function useAgentSession({host, onMessage}: UseAgentSessionOptions) {
 
 	const sendMessage = async (prompt: string) => {
 		if (agentBusyRef.current) {
-			onMessageRef.current('Still waiting on the agent response.');
+			if (mountedRef.current) {
+				onMessageRef.current('Still waiting on the agent response.');
+			}
 			return;
 		}
 		agentBusyRef.current = true;
@@ -75,11 +75,13 @@ export function useAgentSession({host, onMessage}: UseAgentSessionOptions) {
 		try {
 			const ready = await llamaServer.ensureReady();
 			if (!ready.ok) {
-				onMessageRef.current(ready.message);
+				if (mountedRef.current) onMessageRef.current(ready.message);
 				return;
 			}
 			const result = await agent.send(prompt);
-			onMessageRef.current(result.ok ? result.value : result.message);
+			if (mountedRef.current) {
+				onMessageRef.current(result.ok ? result.value : result.message);
+			}
 		} finally {
 			agentBusyRef.current = false;
 			if (mountedRef.current) setAgentBusy(false);
