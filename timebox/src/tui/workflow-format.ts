@@ -6,9 +6,9 @@ export type FormattedMessage = {
 };
 
 /**
- * Formats a workflow as a readable heading, time limit, and item lists.
- * @param workflow Workflow to display.
- * @returns Multiline human-readable workflow details.
+ Formats a workflow as a readable heading, time limit, and item lists.
+ @param workflow Workflow to display.
+ @returns Multiline human-readable workflow details.
  */
 export function formatWorkflow(workflow: Workflow): string {
 	return [
@@ -21,29 +21,43 @@ export function formatWorkflow(workflow: Workflow): string {
 	].join('\n');
 }
 
-/** Formats workflows grouped by whether they have been run today. */
+/**
+Formats workflows grouped by whether they have been run today.
+*/
 export function formatStatus(workflows: Workflow[]): string {
 	return formatStatusMessage(workflows).text;
 }
 
-/** Formats workflows grouped by completion status along with bold section header line indices. */
+/**
+Formats workflows grouped by completion status along with bold section header line indices.
+*/
 export function formatStatusMessage(workflows: Workflow[]): FormattedMessage {
-	return formatGroupedMessage(workflows, workflow => `- ${workflow.name}`, '\n');
+	return formatGroupedMessage(
+		workflows,
+		workflow => `- ${workflow.name}`,
+		'\n',
+	);
 }
 
-/** Formats all workflows with full details grouped by whether they have been run today. */
+/**
+Formats all workflows with full details grouped by whether they have been run today.
+*/
 export function formatWorkflowList(workflows: Workflow[]): string {
 	return formatWorkflowListMessage(workflows).text;
 }
 
-/** Formats all workflows with full details along with bold section header line indices. */
+/**
+Formats all workflows with full details along with bold section header line indices.
+*/
 export function formatWorkflowListMessage(
 	workflows: Workflow[],
 ): FormattedMessage {
 	return formatGroupedMessage(workflows, formatWorkflow, '\n\n');
 }
 
-/** Groups workflows by completion status for display. */
+/**
+Groups workflows by completion status for display.
+*/
 function groupByRunStatus(workflows: Workflow[]): {
 	runToday: Workflow[];
 	notRun: Workflow[];
@@ -51,25 +65,39 @@ function groupByRunStatus(workflows: Workflow[]): {
 	const runToday: Workflow[] = [];
 	const notRun: Workflow[] = [];
 	for (const workflow of workflows) {
-		if (workflow.is_run) runToday.push(workflow);
-		else notRun.push(workflow);
+		if (workflow.is_run) {
+			runToday.push(workflow);
+		} else {
+			notRun.push(workflow);
+		}
 	}
+
 	return {runToday, notRun};
 }
 
-/** Formats grouped workflow sections and records the exact line indices of their headings. */
+/**
+Formats grouped workflow sections and records the exact line indices of their headings.
+*/
 function formatGroupedMessage(
 	workflows: Workflow[],
 	formatEntry: (workflow: Workflow) => string,
 	separator: string,
 ): FormattedMessage {
 	const {runToday, notRun} = groupByRunStatus(workflows);
-	const runTodayBody = runToday.length
-		? runToday.map(formatEntry).join(separator).split('\n')
-		: ['(none)'];
-	const notRunBody = notRun.length
-		? notRun.map(formatEntry).join(separator).split('\n')
-		: ['(none)'];
+	const runTodayBody =
+		runToday.length > 0
+			? runToday
+					.map(workflow => formatEntry(workflow))
+					.join(separator)
+					.split('\n')
+			: ['(none)'];
+	const notRunBody =
+		notRun.length > 0
+			? notRun
+					.map(workflow => formatEntry(workflow))
+					.join(separator)
+					.split('\n')
+			: ['(none)'];
 	const lines = [
 		'Run today:',
 		...runTodayBody,
@@ -83,7 +111,9 @@ function formatGroupedMessage(
 	};
 }
 
-/** Joins list items with commas or displays `(none)` for an empty list. */
+/**
+Joins list items with commas or displays `(none)` for an empty list.
+*/
 function formatList(items: string[]): string {
-	return items.length ? items.join(', ') : '(none)';
+	return items.length > 0 ? items.join(', ') : '(none)';
 }

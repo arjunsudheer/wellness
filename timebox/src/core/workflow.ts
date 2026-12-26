@@ -1,31 +1,32 @@
 import {z} from 'zod';
 import {failure, success, type Result} from './result.js';
 
-export const NORMALIZED_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const NORMALIZED_NAME_PATTERN = /^[0-9a-z]+(?:-[0-9a-z]+)*$/v;
 export const NORMALIZED_NAME_ERROR =
 	'Workflow name must use lowercase letters, numbers, and single hyphens between words.';
 
 /**
- * Converts a workflow name to its canonical lowercase, hyphenated form.
- * @param name User-entered workflow name.
- * @returns Canonical name or a message when its characters or hyphen placement are invalid.
+ Converts a workflow name to its canonical lowercase, hyphenated form.
+ @param name User-entered workflow name.
+ @returns Canonical name or a message when its characters or hyphen placement are invalid.
  */
 export function normalize(name: string): Result<string> {
-	const normalized = name.trim().toLowerCase().replace(/\s+/g, '-');
-	if (!NORMALIZED_NAME_PATTERN.test(normalized)) {
-		return failure(NORMALIZED_NAME_ERROR);
-	}
-
-	return success(normalized);
+	const normalized = name.trim().toLowerCase().replaceAll(/\s+/gv, '-');
+	return NORMALIZED_NAME_PATTERN.test(normalized)
+		? success(normalized)
+		: failure(NORMALIZED_NAME_ERROR);
 }
 
-/** Creates a Zod schema for a non-empty list of strings with user-facing item errors. */
+/**
+Creates a Zod schema for a non-empty list of strings with user-facing item errors.
+*/
 function stringListSchema(label: string) {
 	return z.array(
-		z.string({error: `${label} item must be a non-empty string.`}).refine(
-			item => item.trim().length > 0,
-			{error: `${label} item must be a non-empty string.`},
-		),
+		z
+			.string({error: `${label} item must be a non-empty string.`})
+			.refine(item => item.trim().length > 0, {
+				error: `${label} item must be a non-empty string.`,
+			}),
 		{error: `${label} must be a list of strings.`},
 	);
 }
@@ -33,7 +34,9 @@ function stringListSchema(label: string) {
 const durationSchema = z
 	.number({error: 'Workflow time must be a positive whole number of minutes.'})
 	.int({error: 'Workflow time must be a positive whole number of minutes.'})
-	.positive({error: 'Workflow time must be a positive whole number of minutes.'});
+	.positive({
+		error: 'Workflow time must be a positive whole number of minutes.',
+	});
 
 const normalizedInputNameSchema = z
 	.string({error: 'workflow name must be a non-empty string.'})
@@ -64,6 +67,7 @@ const workflowInputSchema = z.strictObject({
 	files: stringListSchema('files'),
 });
 
+/* eslint-disable @typescript-eslint/naming-convention -- Persisted workflow JSON schema keys. */
 const workflowSchema = z.strictObject({
 	schema_version: z.literal(1, {error: 'Workflow must use schema_version 1.'}),
 	name: storedNameSchema,
@@ -73,6 +77,7 @@ const workflowSchema = z.strictObject({
 	files: stringListSchema('files'),
 	is_run: z.boolean({error: 'Workflow is_run must be a boolean.'}),
 });
+/* eslint-enable @typescript-eslint/naming-convention */
 
 export type Workflow = z.infer<typeof workflowSchema>;
 
@@ -86,15 +91,25 @@ export type WorkflowAction =
 const FIELD_LABELS: Readonly<Record<string, string>> = {
 	apps: 'apps',
 	webUrls: 'web URLs',
+	// eslint-disable-next-line @typescript-eslint/naming-convention
 	web_urls: 'web URLs',
 	files: 'files',
 };
 
-/** Formats the first Zod validation issue into a concise user-facing error message. */
+/**
+Formats the first Zod validation issue into a concise user-facing error message.
+*/
 function formatZodIssue(error: z.ZodError, objectLabel: string): string {
 	const issue = error.issues[0];
-	if (!issue) return `Invalid ${objectLabel}.`;
-	if (issue.code === 'unrecognized_keys' && issue.keys[0]) {
+	if (!issue) {
+		return `Invalid ${objectLabel}.`;
+	}
+
+	if (
+		issue.code === 'unrecognized_keys' &&
+		issue.keys[0] !== undefined &&
+		issue.keys[0] !== ''
+	) {
 		return `${objectLabel} contains unsupported field '${issue.keys[0]}'.`;
 	}
 
@@ -112,29 +127,25 @@ function formatZodIssue(error: z.ZodError, objectLabel: string): string {
 }
 
 /**
- * Validates user-provided fields for a new workflow.
- * @param value Untrusted value supplied by a prompt or tool call.
- * @returns Normalized workflow input, or a message for the first invalid field.
+ Validates user-provided fields for a new workflow.
+ @param value Untrusted value supplied by a prompt or tool call.
+ @returns Normalized workflow input, or a message for the first invalid field.
  */
 export function validateWorkflowInput(value: unknown): Result<WorkflowInput> {
 	const parsed = workflowInputSchema.safeParse(value);
-	if (!parsed.success) {
-		return failure(formatZodIssue(parsed.error, 'workflow input'));
-	}
-
-	return success(parsed.data);
+	return parsed.success
+		? success(parsed.data)
+		: failure(formatZodIssue(parsed.error, 'workflow input'));
 }
 
 /**
- * Validates one persisted current-schema workflow object.
- * @param value Parsed JSON value read from disk.
- * @returns Validated workflow, or a message describing its schema error.
+ Validates one persisted current-schema workflow object.
+ @param value Parsed JSON value read from disk.
+ @returns Validated workflow, or a message describing its schema error.
  */
 export function validateWorkflow(value: unknown): Result<Workflow> {
 	const parsed = workflowSchema.safeParse(value);
-	if (!parsed.success) {
-		return failure(formatZodIssue(parsed.error, 'workflow'));
-	}
-
-	return success(parsed.data);
+	return parsed.success
+		? success(parsed.data)
+		: failure(formatZodIssue(parsed.error, 'workflow'));
 }

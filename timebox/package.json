@@ -1,12 +1,14 @@
 {
 	"name": "timebox",
 	"version": "0.0.0",
+	"private": true,
 	"license": "MIT",
-	"bin": {
-		"timebox": "dist/tui/cli.js"
-	},
 	"type": "module",
 	"exports": "./dist/core/index.js",
+	"bin": {
+		"timebox": "./dist/tui/cli.js"
+	},
+	"sideEffects": false,
 	"engines": {
 		"node": ">=24.15.0"
 	},
@@ -15,6 +17,7 @@
 		"dev": "tsc --watch",
 		"start": "node dist/tui/cli.js",
 		"eval": "npm run build && node dist/agent/eval/run-eval.js",
+		"lint": "xo",
 		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/agent/test/*.test.js dist-test/tui/test/*.test.js"
 	},
 	"files": [
@@ -40,15 +43,8 @@
 		"typescript": "^6.0.3",
 		"xo": "^5.0.1"
 	},
-	"xo": {
-		"extends": "xo-react",
-		"prettier": true,
-		"rules": {
-			"react/prop-types": "off"
-		}
-	},
-	"prettier": "@vdemedes/prettier-config",
 	"overrides": {
 		"katex": "^0.18.2"
-	}
+	},
+	"prettier": "@vdemedes/prettier-config"
 }

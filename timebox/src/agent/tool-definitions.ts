@@ -1,31 +1,55 @@
 import {z} from 'zod';
 
 /**
- * Shared LangChain tool metadata and Zod schemas used by both the host tool executor
- * and the sandboxed Docker worker so tool contracts cannot drift apart.
+ Shared LangChain tool metadata and Zod schemas used by both the host tool executor
+ and the sandboxed Docker worker so tool contracts cannot drift apart.
  */
 export const WORKFLOW_TOOL_DEFS = {
+	/* eslint-disable @typescript-eslint/naming-convention -- Tool names match the external LangChain snake_case tool contract. */
 	get_workflow_status: {
 		name: 'get_workflow_status',
-		description: 'Read all saved workflows, which ones are completed today, and the active timer state.',
+		description:
+			'Read all saved workflows, which ones are completed today, and the active timer state.',
 		schema: z.object({}),
 	},
 	show_workflow: {
 		name: 'show_workflow',
-		description: 'Show full details of one workflow by name, or all workflows grouped by complete vs. incomplete when name is omitted.',
+		description:
+			'Show full details of one workflow by name, or all workflows grouped by complete vs. incomplete when name is omitted.',
 		schema: z.object({
-			name: z.string().optional().describe('Optional workflow name. Omit to show all workflows with details and completion status.'),
+			name: z
+				.string()
+				.optional()
+				.describe(
+					'Optional workflow name. Omit to show all workflows with details and completion status.',
+				),
 		}),
 	},
 	create_workflow: {
 		name: 'create_workflow',
-		description: 'Create a new workflow with a name, duration in minutes, and optional apps, web URLs, and files.',
+		description:
+			'Create a new workflow with a name, duration in minutes, and optional apps, web URLs, and files.',
 		schema: z.object({
-			name: z.string().describe('Workflow name (converted to lowercase hyphenated form).'),
-			durationMinutes: z.number().int().positive().describe('Duration in whole positive minutes.'),
-			apps: z.array(z.string()).optional().describe('Applications to open when starting the workflow.'),
-			webUrls: z.array(z.string()).optional().describe('Web URLs to open when starting the workflow.'),
-			files: z.array(z.string()).optional().describe('File paths to open when starting the workflow.'),
+			name: z
+				.string()
+				.describe('Workflow name (converted to lowercase hyphenated form).'),
+			durationMinutes: z
+				.number()
+				.int()
+				.positive()
+				.describe('Duration in whole positive minutes.'),
+			apps: z
+				.array(z.string())
+				.optional()
+				.describe('Applications to open when starting the workflow.'),
+			webUrls: z
+				.array(z.string())
+				.optional()
+				.describe('Web URLs to open when starting the workflow.'),
+			files: z
+				.array(z.string())
+				.optional()
+				.describe('File paths to open when starting the workflow.'),
 		}),
 	},
 	delete_workflow: {
@@ -37,24 +61,31 @@ export const WORKFLOW_TOOL_DEFS = {
 	},
 	set_workflow_run_status: {
 		name: 'set_workflow_run_status',
-		description: 'Mark a workflow as completed (isRun=true) or not yet run (isRun=false) for today.',
+		description:
+			'Mark a workflow as completed (isRun=true) or not yet run (isRun=false) for today.',
 		schema: z.object({
 			name: z.string().describe('Name of the workflow to update.'),
-			isRun: z.boolean().describe('True to mark completed today; false to mark not run yet.'),
+			isRun: z
+				.boolean()
+				.describe('True to mark completed today; false to mark not run yet.'),
 		}),
 	},
 	run_workflow: {
 		name: 'run_workflow',
-		description: 'Mark a workflow complete for today, open its apps, web URLs, and files, and start its timer.',
+		description:
+			'Mark a workflow complete for today, open its apps, web URLs, and files, and start its timer.',
 		schema: z.object({
 			name: z.string().describe('Name of the workflow to start.'),
 		}),
 	},
 	set_timer_alerts: {
 		name: 'set_timer_alerts',
-		description: 'Turn the 5-minute and 1-minute workflow timer reminders on or off.',
+		description:
+			'Turn the 5-minute and 1-minute workflow timer reminders on or off.',
 		schema: z.object({
-			enabled: z.boolean().describe('True to turn reminders on; false to mute them.'),
+			enabled: z
+				.boolean()
+				.describe('True to turn reminders on; false to mute them.'),
 		}),
 	},
 	stop_workflow: {
@@ -62,6 +93,7 @@ export const WORKFLOW_TOOL_DEFS = {
 		description: 'Stop the currently running workflow timer.',
 		schema: z.object({}),
 	},
+	/* eslint-enable @typescript-eslint/naming-convention */
 } as const;
 
 export type WorkflowToolName = keyof typeof WORKFLOW_TOOL_DEFS;

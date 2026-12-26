@@ -4,5 +4,10 @@
 		"outDir": "dist-test",
 		"rootDir": "src"
 	},
-	"include": ["src/core/**/*.ts", "src/agent/**/*.ts", "src/tui/**/*.ts", "src/tui/**/*.tsx"]
+	"include": [
+		"src/core/**/*.ts",
+		"src/agent/**/*.ts",
+		"src/tui/**/*.ts",
+		"src/tui/**/*.tsx"
+	]
 }

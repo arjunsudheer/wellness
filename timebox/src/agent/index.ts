@@ -1,5 +1,9 @@
 export {createTimeboxAgent, TIMEBOX_SYSTEM_PROMPT} from './agent.js';
-export type {TimeboxAgent, TimeboxAgentOptions, TimeboxAgentTools} from './agent.js';
+export type {
+	TimeboxAgent,
+	TimeboxAgentOptions,
+	TimeboxAgentTools,
+} from './agent.js';
 export {
 	buildLlamaServeArgs,
 	createLlamaServeManager,

@@ -27,8 +27,8 @@ const INITIAL_TIMER_SNAPSHOT: TimerSnapshot = {
 };
 
 /**
- * Owns the action executor, active timer, and run/stop/alert lifecycle for workflows in `store`.
- * Keeps `timerSnapshot` synchronized at minute granularity while a workflow is running.
+ Owns the action executor, active timer, and run/stop/alert lifecycle for workflows in `store`.
+ Keeps `timerSnapshot` synchronized at minute granularity while a workflow is running.
  */
 export function useWorkflowState({
 	store,
@@ -42,76 +42,103 @@ export function useWorkflowState({
 	const runningWorkflowRef = useRef('');
 	const stopRequestedRef = useRef(false);
 	const mountedRef = useRef(true);
-	// Keep the latest callbacks in refs so the memoized `WorkflowClock` never needs to be recreated.
+	// Keep the latest callbacks in refs so the WorkflowClock never needs to be recreated.
 	const onAlertRef = useRef(onAlert);
-	onAlertRef.current = onAlert;
 	const onWorkflowEndedRef = useRef(onWorkflowEnded);
-	onWorkflowEndedRef.current = onWorkflowEnded;
+	useEffect(() => {
+		onAlertRef.current = onAlert;
+		onWorkflowEndedRef.current = onWorkflowEnded;
+	}, [onAlert, onWorkflowEnded]);
 
 	const timerRef = useRef<WorkflowClock | undefined>(undefined);
-	const timer = useMemo(
-		() =>
-			new WorkflowClock(
-				text => {
-					if (!mountedRef.current) return;
-					onAlertRef.current(text);
-				},
-				1000,
-				Date.now,
-				() => {
-					if (!mountedRef.current || !timerRef.current) return;
-					const snapshot = timerRef.current.getSnapshot();
-					if (!snapshot.running) return;
-					// Only commit state when the visible whole-minute count (or status/mute flag) actually changes.
-					setTimerSnapshot(previous => {
-						if (
-							previous.running === snapshot.running &&
-							previous.workflow === snapshot.workflow &&
-							previous.muted === snapshot.muted &&
-							remainingWholeMinutes(previous.remainingSeconds) ===
-								remainingWholeMinutes(snapshot.remainingSeconds)
-						) {
-							return previous;
-						}
-						return snapshot;
-					});
-				},
-			),
-		[],
-	);
-	timerRef.current = timer;
 	const actions = useMemo(() => new SystemActionExecutor(), []);
 
 	useEffect(() => {
 		mountedRef.current = true;
+		const clock = new WorkflowClock(
+			text => {
+				if (!mountedRef.current) {
+					return;
+				}
+
+				onAlertRef.current(text);
+			},
+			1000,
+			Date.now,
+			() => {
+				if (!mountedRef.current || !timerRef.current) {
+					return;
+				}
+
+				const snapshot = timerRef.current.getSnapshot();
+				if (!snapshot.running) {
+					return;
+				}
+
+				// Only commit state when the visible whole-minute count (or status/mute flag) actually changes.
+				setTimerSnapshot(previous => {
+					if (
+						previous.running === snapshot.running &&
+						previous.workflow === snapshot.workflow &&
+						previous.muted === snapshot.muted &&
+						remainingWholeMinutes(previous.remainingSeconds) ===
+							remainingWholeMinutes(snapshot.remainingSeconds)
+					) {
+						return previous;
+					}
+
+					return snapshot;
+				});
+			},
+		);
+		timerRef.current = clock;
 		return () => {
 			mountedRef.current = false;
+			clock.stop();
+			timerRef.current = undefined;
 		};
 	}, []);
 
 	// While apps/URLs are still launching, `timer.wait()` may not have started yet; preserve the running UI flag
 	// and only update `muted` so toggling alerts before launch does not blank out the status bar.
 	const syncTimerSnapshot = () => {
+		const timer = timerRef.current;
+		if (!timer) {
+			return;
+		}
+
 		const snapshot = timer.getSnapshot();
 		setTimerSnapshot(previous =>
-			snapshot.running || !runningWorkflowRef.current
+			snapshot.running || runningWorkflowRef.current === ''
 				? snapshot
 				: {...previous, muted: snapshot.muted},
 		);
 	};
 
 	/**
-	 * Starts a saved workflow, marks it complete for today immediately, launches its items,
-	 * and keeps timer UI state synchronized. Shared by `/run` and the LangChain agent.
+	 Starts a saved workflow, marks it complete for today immediately, launches its items,
+	 and keeps timer UI state synchronized. Shared by `/run` and the LangChain agent.
 	 */
 	const startWorkflow = async (name: string): Promise<Result<Workflow>> => {
-		if (timer.getSnapshot().running || runningWorkflowRef.current) {
+		const timer = timerRef.current;
+		if (!timer) {
+			return failure('Timer is not ready.');
+		}
+
+		if (timer.getSnapshot().running || runningWorkflowRef.current !== '') {
 			return failure('A workflow is already running.');
 		}
+
 		const found = await store.read(name);
-		if (!found.ok) return found;
+		if (!found.ok) {
+			return found;
+		}
+
 		const marked = await store.setRunStatus(found.value.name, true);
-		if (!marked.ok) return marked;
+		if (!marked.ok) {
+			return marked;
+		}
+
 		const workflow = marked.value;
 		runningWorkflowRef.current = workflow.name;
 		stopRequestedRef.current = false;
@@ -123,16 +150,20 @@ export function useWorkflowState({
 				running: true,
 			});
 		}
+
 		void runWorkflow(
 			workflow,
-			action => actions.execute(action),
-			current =>
+			async action => actions.execute(action),
+			async current =>
 				stopRequestedRef.current
 					? Promise.resolve(failure(WORKFLOW_STOPPED_MESSAGE))
 					: timer.wait(current),
 		)
 			.then(async result => {
-				if (!mountedRef.current) return;
+				if (!mountedRef.current) {
+					return;
+				}
+
 				setTimerSnapshot(timer.getSnapshot());
 				if (result.ok) {
 					await onWorkflowEndedRef.current(
@@ -153,23 +184,43 @@ export function useWorkflowState({
 		return success(workflow);
 	};
 
-	const setAlertsEnabled = (enabled: boolean): TimerSnapshot => {
-		timer.setMuted(!enabled);
-		if (mountedRef.current) syncTimerSnapshot();
+	const setAlertsEnabled = (isEnabled: boolean): TimerSnapshot => {
+		const timer = timerRef.current;
+		if (!timer) {
+			return INITIAL_TIMER_SNAPSHOT;
+		}
+
+		timer.setMuted(!isEnabled);
+		if (mountedRef.current) {
+			syncTimerSnapshot();
+		}
+
 		return timer.getSnapshot();
 	};
 
 	const stopWorkflow = (): Result<TimerSnapshot> => {
+		const timer = timerRef.current;
+		if (!timer) {
+			return failure('Timer is not ready.');
+		}
+
 		const stopped = timer.stop();
-		if (!stopped.ok && runningWorkflowRef.current) {
+		if (!stopped.ok && runningWorkflowRef.current !== '') {
 			// Apps/URLs are still launching before `timer.wait()` started; cancel before the countdown begins.
 			stopRequestedRef.current = true;
 			const snapshot = timer.getSnapshot();
-			if (mountedRef.current) setTimerSnapshot(snapshot);
+			if (mountedRef.current) {
+				setTimerSnapshot(snapshot);
+			}
+
 			return success(snapshot);
 		}
+
 		const snapshot = timer.getSnapshot();
-		if (mountedRef.current) setTimerSnapshot(snapshot);
+		if (mountedRef.current) {
+			setTimerSnapshot(snapshot);
+		}
+
 		return stopped.ok ? success(snapshot) : stopped;
 	};
 
@@ -178,6 +229,7 @@ export function useWorkflowState({
 		startWorkflow,
 		setAlertsEnabled,
 		stopWorkflow,
-		getTimerSnapshot: () => timer.getSnapshot(),
+		getTimerSnapshot: () =>
+			timerRef.current?.getSnapshot() ?? INITIAL_TIMER_SNAPSHOT,
 	};
 }

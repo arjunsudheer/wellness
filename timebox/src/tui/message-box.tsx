@@ -24,12 +24,12 @@ type MessageBoxProps = {
 };
 
 /**
- * Renders the scrollable message transcript, vertical scrollbar, and scroll-hint divider.
- *
- * Layout: a flexible row holding the wrapped transcript lines next to a 1-column scrollbar,
- * followed by a 1-row divider that doubles as the scroll hint on overflow.
- * Handles arrow, Page Up/Down, and optional Home/End scrolling and jumps to the bottom
- * whenever a new message arrives.
+ Renders the scrollable message transcript, vertical scrollbar, and scroll-hint divider.
+ 
+ Layout: a flexible row holding the wrapped transcript lines next to a 1-column scrollbar,
+ followed by a 1-row divider that doubles as the scroll hint on overflow.
+ Handles arrow, Page Up/Down, and optional Home/End scrolling and jumps to the bottom
+ whenever a new message arrives.
  */
 export function MessageBox({
 	messages,
@@ -64,9 +64,7 @@ export function MessageBox({
 		clampedScrollOffset,
 	);
 
-	const setScrollOffset = (
-		updater: number | ((current: number) => number),
-	) => {
+	const setScrollOffset = (updater: number | ((current: number) => number)) => {
 		setScrollState(previous => {
 			const base =
 				previous.lastMessageId === lastMessageId ? previous.offset : 0;
@@ -89,23 +87,28 @@ export function MessageBox({
 			scrollBy(Math.max(1, viewportHeight - 1));
 			return;
 		}
+
 		if (key.pageDown) {
 			scrollBy(-Math.max(1, viewportHeight - 1));
 			return;
 		}
+
 		if (key.upArrow) {
 			scrollBy(1);
 			return;
 		}
+
 		if (key.downArrow) {
 			scrollBy(-1);
 			return;
 		}
-		if (key.home && allowHomeEndScroll) {
+
+		if (allowHomeEndScroll && key.home) {
 			setScrollOffset(maxScroll);
 			return;
 		}
-		if (key.end && allowHomeEndScroll) {
+
+		if (allowHomeEndScroll && key.end) {
 			setScrollOffset(0);
 		}
 	});
@@ -114,22 +117,25 @@ export function MessageBox({
 		<>
 			<Box flexDirection="row" flexGrow={1} paddingX={1} overflow="hidden">
 				<Box flexDirection="column" flexGrow={1} overflow="hidden">
-					{visibleLines.map(line => (
-						<Text
-							key={line.key}
-							{...(line.role === 'you' ? {color: 'cyan'} : {})}
-						>
-							{line.first && (
-								<Text
-									bold
-									{...(line.role === 'agent' ? {color: 'magenta'} : {})}
-								>
-									{roleLabel(line.role)}
-								</Text>
-							)}
-							{line.bold ? <Text bold>{line.text}</Text> : line.text || ' '}
-						</Text>
-					))}
+					{visibleLines.map(line => {
+						const fallbackText = line.text === '' ? ' ' : line.text;
+						return (
+							<Text
+								key={line.key}
+								{...(line.role === 'you' ? {color: 'cyan'} : {})}
+							>
+								{line.first && (
+									<Text
+										bold
+										{...(line.role === 'agent' ? {color: 'magenta'} : {})}
+									>
+										{roleLabel(line.role)}
+									</Text>
+								)}
+								{line.bold ? <Text bold>{line.text}</Text> : fallbackText}
+							</Text>
+						);
+					})}
 				</Box>
 				<Box flexDirection="column" width={1} marginLeft={1} flexShrink={0}>
 					{scrollbar &&
@@ -153,15 +159,23 @@ export function MessageBox({
 	);
 }
 
-/** Returns the transcript speaker prefix for a message role. */
+/**
+Returns the transcript speaker prefix for a message role.
+*/
 function roleLabel(role: Message['role']): string {
-	if (role === 'you') return 'you › ';
-	if (role === 'agent') return 'agent › ';
+	if (role === 'you') {
+		return 'you › ';
+	}
+
+	if (role === 'agent') {
+		return 'agent › ';
+	}
+
 	return 'timebox › ';
 }
 
 /**
- * Wraps transcript messages and appends a blank line after each `timebox` or `agent` response.
+ Wraps transcript messages and appends a blank line after each `timebox` or `agent` response.
  */
 export function buildTranscriptLines(
 	messages: Message[],
@@ -179,21 +193,22 @@ export function buildTranscriptLines(
 			});
 		}
 	}
+
 	return lines;
 }
 
 /**
- * Wraps a transcript message to the available width while preserving its speaker label and whitespace.
- * @param message Transcript entry to wrap.
- * @param width Available text columns.
- * @returns Display lines with stable keys and role metadata.
+ Wraps a transcript message to the available width while preserving its speaker label and whitespace.
+ @param message Transcript entry to wrap.
+ @param width Available text columns.
+ @returns Display lines with stable keys and role metadata.
  */
 export function wrapMessage(message: Message, width: number): TranscriptLine[] {
 	const label = roleLabel(message.role);
 	const textWidth = Math.max(8, width - label.length);
 	const pieces = message.text.split('\n').flatMap((line, lineNumber) => {
-		const bold = Boolean(message.boldLineNumbers?.has(lineNumber));
-		return wrapLine(line, textWidth).map(text => ({text, bold}));
+		const isBold = Boolean(message.boldLineNumbers?.has(lineNumber));
+		return wrapLine(line, textWidth).map(text => ({text, bold: isBold}));
 	});
 	return pieces.map((piece, index) => ({
 		key: `${message.id}-${index}`,
@@ -204,10 +219,15 @@ export function wrapMessage(message: Message, width: number): TranscriptLine[] {
 	}));
 }
 
-/** Wraps one logical line while preserving leading indentation and repeated inline spaces. */
+/**
+Wraps one logical line while preserving leading indentation and repeated inline spaces.
+*/
 function wrapLine(line: string, textWidth: number): string[] {
-	if (!line) return [''];
-	const tokens = line.match(/\s+|\S+/g) ?? [];
+	if (line === '') {
+		return [''];
+	}
+
+	const tokens = line.match(/\s+|\S+/gv) ?? [];
 	const result: string[] = [];
 	let current = '';
 	let currentLength = 0;
@@ -215,21 +235,23 @@ function wrapLine(line: string, textWidth: number): string[] {
 	let pendingSpaceLength = 0;
 
 	for (const token of tokens) {
-		if (/^\s+$/.test(token)) {
-			if (!current) {
-				const indent = Array.from(token).slice(0, textWidth);
+		if (/^\s+$/v.test(token)) {
+			if (current === '') {
+				const indent = [...token].slice(0, textWidth);
 				current = indent.join('');
 				currentLength = indent.length;
 			} else {
 				pendingSpace = token;
-				pendingSpaceLength = Array.from(token).length;
+				pendingSpaceLength = [...token].length;
 			}
+
 			continue;
 		}
+
 		for (const chunk of splitLongWord(token, textWidth)) {
-			const chunkLength = Array.from(chunk).length;
+			const chunkLength = [...chunk].length;
 			if (
-				current &&
+				current !== '' &&
 				currentLength + pendingSpaceLength + chunkLength > textWidth
 			) {
 				result.push(current);
@@ -239,6 +261,7 @@ function wrapLine(line: string, textWidth: number): string[] {
 				current += pendingSpace + chunk;
 				currentLength += pendingSpaceLength + chunkLength;
 			}
+
 			pendingSpace = '';
 			pendingSpaceLength = 0;
 		}
@@ -248,30 +271,39 @@ function wrapLine(line: string, textWidth: number): string[] {
 	return result;
 }
 
-/** Breaks a single word exceeding `width` Unicode code points into line-sized chunks without splitting surrogate pairs. */
+/**
+Breaks a single word exceeding `width` Unicode code points into line-sized chunks without splitting surrogate pairs.
+*/
 function splitLongWord(word: string, width: number): string[] {
-	const codePoints = Array.from(word);
-	if (codePoints.length <= width) return [word];
+	const codePoints = [...word];
+	if (codePoints.length <= width) {
+		return [word];
+	}
+
 	const chunks: string[] = [];
 	for (let index = 0; index < codePoints.length; index += width) {
 		chunks.push(codePoints.slice(index, index + width).join(''));
 	}
+
 	return chunks;
 }
 
 /**
- * Computes the thumb height and top row for a vertical scrollbar.
- * @param totalLines Total wrapped transcript lines.
- * @param viewportHeight Visible row count.
- * @param scrollOffset Lines scrolled up from the bottom (`0` is at the bottom).
- * @returns Thumb start row and height, or `undefined` when all content fits.
+ Computes the thumb height and top row for a vertical scrollbar.
+ @param totalLines Total wrapped transcript lines.
+ @param viewportHeight Visible row count.
+ @param scrollOffset Lines scrolled up from the bottom (`0` is at the bottom).
+ @returns Thumb start row and height, or `undefined` when all content fits.
  */
 export function computeScrollbar(
 	totalLines: number,
 	viewportHeight: number,
 	scrollOffset: number,
 ): {top: number; height: number} | undefined {
-	if (totalLines <= viewportHeight || viewportHeight <= 0) return undefined;
+	if (totalLines <= viewportHeight || viewportHeight <= 0) {
+		return undefined;
+	}
+
 	const maxScroll = totalLines - viewportHeight;
 	const clampedOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
 	const height = Math.max(
@@ -288,23 +320,30 @@ export function computeScrollbar(
 	return {top, height};
 }
 
-/** Builds the divider rule with an optional scroll hint when the transcript overflows. */
+/**
+Builds the divider rule with an optional scroll hint when the transcript overflows.
+*/
 export function buildDivider(
 	columns: number,
 	maxScroll: number,
 	scrollOffset: number,
 ): string {
 	const width = Math.max(0, columns - 2);
-	if (width === 0) return '';
+	if (width === 0) {
+		return '';
+	}
+
 	let label = '';
 	if (maxScroll > 0 && scrollOffset > 0) {
 		label = ` ↓ ${scrollOffset} more below · End for latest `;
 	} else if (maxScroll > 0) {
 		label = ' ↑/↓ scroll ';
 	}
-	if (!label || label.length + 2 >= width) {
+
+	if (label === '' || label.length + 2 >= width) {
 		return '─'.repeat(width);
 	}
+
 	const left = width - label.length - 2;
 	return `${'─'.repeat(left)}${label}──`;
 }

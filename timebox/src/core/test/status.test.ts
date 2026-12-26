@@ -3,10 +3,11 @@ import {writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import {WorkflowStore} from '../workflow-store.js';
-import {expectValue, withTempDirectory, workflowInput} from './helpers.js';
+// eslint-disable-next-line node-test/no-import-test-files
+import {expectValue, withTemporaryDirectory, workflowInput} from './helpers.js';
 
-test('new workflows default is_run to false and persist status updates', async () => {
-	await withTempDirectory(async directory => {
+void test('new workflows default is_run to false and persist status updates', async () => {
+	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		const created = expectValue(await store.create(workflowInput('Deep Work')));
 		assert.equal(created.is_run, false);
@@ -16,34 +17,44 @@ test('new workflows default is_run to false and persist status updates', async (
 	});
 });
 
-test('workflow JSON requires a boolean is_run field', async () => {
-	await withTempDirectory(async directory => {
+void test('workflow JSON requires a boolean is_run field', async () => {
+	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
-		await writeFile(path.join(directory, 'missing.json'), JSON.stringify({
-			schema_version: 1,
-			name: 'missing',
-			duration_minutes: 15,
-			apps: [],
-			web_urls: [],
-			files: [],
-		}));
-		assert.equal((await store.read('missing')).ok, false);
+		/* eslint-disable @typescript-eslint/naming-convention -- Persisted workflow JSON schema keys. */
+		await writeFile(
+			path.join(directory, 'missing.json'),
+			JSON.stringify({
+				schema_version: 1,
+				name: 'missing',
+				duration_minutes: 15,
+				apps: [],
+				web_urls: [],
+				files: [],
+			}),
+		);
+		const missing = await store.read('missing');
+		assert.equal(missing.ok, false);
 
-		await writeFile(path.join(directory, 'invalid.json'), JSON.stringify({
-			schema_version: 1,
-			name: 'invalid',
-			duration_minutes: 15,
-			apps: [],
-			web_urls: [],
-			files: [],
-			is_run: 'yes',
-		}));
-		assert.equal((await store.read('invalid')).ok, false);
+		await writeFile(
+			path.join(directory, 'invalid.json'),
+			JSON.stringify({
+				schema_version: 1,
+				name: 'invalid',
+				duration_minutes: 15,
+				apps: [],
+				web_urls: [],
+				files: [],
+				is_run: 'yes',
+			}),
+		);
+		/* eslint-enable @typescript-eslint/naming-convention */
+		const invalid = await store.read('invalid');
+		assert.equal(invalid.ok, false);
 	});
 });
 
-test('resetAllRunStatus resets only workflows marked as run', async () => {
-	await withTempDirectory(async directory => {
+void test('resetAllRunStatus resets only workflows marked as run', async () => {
+	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		await store.create(workflowInput('Morning'));
 		await store.create(workflowInput('Evening'));

@@ -1,3 +1,4 @@
+import process from 'node:process';
 import {defaultWorkflowsDirectory, WorkflowStore} from './workflow-store.js';
 
 const store = new WorkflowStore(defaultWorkflowsDirectory());

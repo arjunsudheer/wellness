@@ -1,4 +1,4 @@
-import {useRef, type Dispatch, type SetStateAction} from 'react';
+import {useEffect, useRef, type Dispatch, type SetStateAction} from 'react';
 import {Box, Text, useInput, usePaste} from 'ink';
 
 type InputBoxProps = {
@@ -9,8 +9,8 @@ type InputBoxProps = {
 };
 
 /**
- * Renders the 3-row rounded-border command input box and handles text entry, paste, deletion, and submit keys.
- * Runs as a controlled component so `App` can inspect whether the draft is empty.
+ Renders the 3-row rounded-border command input box and handles text entry, paste, deletion, and submit keys.
+ Runs as a controlled component so `App` can inspect whether the draft is empty.
  */
 export function InputBox({
 	value,
@@ -20,7 +20,9 @@ export function InputBox({
 }: InputBoxProps) {
 	// Mirror the latest draft synchronously so rapid keystrokes followed by Enter in one frame never submit stale text.
 	const latestValueRef = useRef(value);
-	latestValueRef.current = value;
+	useEffect(() => {
+		latestValueRef.current = value;
+	}, [value]);
 
 	const updateValue = (updater: (current: string) => string) => {
 		const next = updater(latestValueRef.current);
@@ -37,28 +39,32 @@ export function InputBox({
 			onSubmit(submitted);
 			return;
 		}
+
 		if (key.backspace || key.delete) {
 			updateValue(current => current.slice(0, -1));
 			return;
 		}
-		if (!key.ctrl && !key.meta && character) {
+
+		if (character !== '' && !key.ctrl && !key.meta) {
 			updateValue(current => current + character);
 		}
 	});
 
 	// Keep pasted text on a single line to match the single-line command prompt.
 	usePaste(text => {
-		const flattened = text.replace(/\r\n|\r|\n/g, ' ');
-		if (flattened) updateValue(current => current + flattened);
+		const flattened = text.replaceAll(/\r\n|\r|\n/gv, ' ');
+		if (flattened !== '') {
+			updateValue(current => current + flattened);
+		}
 	});
 
 	return (
 		<Box borderStyle="round" borderColor="gray" paddingX={1} height={3}>
-			<Text color="green" bold>
+			<Text bold color="green">
 				›{' '}
 			</Text>
-			<Text {...(value ? {} : {color: 'gray'})} wrap="truncate-start">
-				{value || placeholder}
+			<Text {...(value === '' ? {color: 'gray'} : {})} wrap="truncate-start">
+				{value === '' ? placeholder : value}
 			</Text>
 			<Text color="gray">▌</Text>
 		</Box>

@@ -1,19 +1,25 @@
 import {failure, success, type Result} from './result.js';
 
 /**
- * Parses whitespace-delimited values and keeps double-quoted entries together.
- * @param input User-entered list, where double quotes group values containing spaces.
- * @returns Parsed list, or a message for malformed quotes or empty quoted entries.
+ Parses whitespace-delimited values and keeps double-quoted entries together.
+ @param input User-entered list, where double quotes group values containing spaces.
+ @returns Parsed list, or a message for malformed quotes or empty quoted entries.
  */
 export function parseSpaceDelimitedList(input: string): Result<string[]> {
 	const values: string[] = [];
 	let current = '';
-	let inQuotes = false;
+	let isInQuotes = false;
 	let hasValue = false;
 
 	const flush = (): Result<void> => {
-		if (!hasValue) return success(undefined);
-		if (!current.trim()) return failure('List items cannot be empty.');
+		if (!hasValue) {
+			return success(undefined);
+		}
+
+		if (current.trim().length === 0) {
+			return failure('List items cannot be empty.');
+		}
+
 		values.push(current);
 		current = '';
 		hasValue = false;
@@ -23,14 +29,14 @@ export function parseSpaceDelimitedList(input: string): Result<string[]> {
 	for (let index = 0; index < input.length; index += 1) {
 		const character = input[index];
 		if (character === '"') {
-			inQuotes = !inQuotes;
+			isInQuotes = !isInQuotes;
 			hasValue = true;
 			continue;
 		}
 
 		if (
 			character === '\\' &&
-			inQuotes &&
+			isInQuotes &&
 			['"', '\\'].includes(input[index + 1] ?? '')
 		) {
 			current += input[index + 1];
@@ -39,9 +45,12 @@ export function parseSpaceDelimitedList(input: string): Result<string[]> {
 			continue;
 		}
 
-		if (/\s/.test(character ?? '') && !inQuotes) {
+		if (!isInQuotes && /\s/v.test(character ?? '')) {
 			const flushed = flush();
-			if (!flushed.ok) return flushed;
+			if (!flushed.ok) {
+				return flushed;
+			}
+
 			continue;
 		}
 
@@ -49,14 +58,10 @@ export function parseSpaceDelimitedList(input: string): Result<string[]> {
 		hasValue = true;
 	}
 
-	if (inQuotes) {
-		return failure(
-			'A quoted list item is missing its closing double quote.',
-		);
+	if (isInQuotes) {
+		return failure('A quoted list item is missing its closing double quote.');
 	}
 
 	const flushed = flush();
-	if (!flushed.ok) return flushed;
-
-	return success(values);
+	return flushed.ok ? success(values) : flushed;
 }

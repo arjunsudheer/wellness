@@ -4,14 +4,23 @@ import path from 'node:path';
 import type {Workflow, WorkflowInput} from '../workflow.js';
 import type {Result} from '../result.js';
 
-/** Returns a successful result value and fails the test if the result is an error. */
+/**
+Returns a successful result value and fails the test if the result is an error.
+*/
 export function expectValue<T>(result: Result<T>): T {
-	if (!result.ok) throw new Error(result.message);
+	if (!result.ok) {
+		throw new Error(result.message);
+	}
+
 	return result.value;
 }
 
-/** Runs a test callback with a temporary directory and removes it afterward. */
-export async function withTempDirectory<T>(run: (directory: string) => Promise<T>): Promise<T> {
+/**
+Runs a test callback with a temporary directory and removes it afterward.
+*/
+export async function withTemporaryDirectory<T>(
+	run: (directory: string) => Promise<T>,
+): Promise<T> {
 	const directory = await mkdtemp(path.join(os.tmpdir(), 'timebox-test-'));
 	try {
 		return await run(directory);
@@ -20,7 +29,9 @@ export async function withTempDirectory<T>(run: (directory: string) => Promise<T
 	}
 }
 
-/** Builds a minimal valid workflow input for command tests. */
+/**
+Builds a minimal valid workflow input for command tests.
+*/
 export function workflowInput(name: string): WorkflowInput {
 	return {
 		name,
@@ -31,8 +42,11 @@ export function workflowInput(name: string): WorkflowInput {
 	};
 }
 
-/** Builds a minimal valid persisted workflow for execution and display tests. */
+/**
+Builds a minimal valid persisted workflow for execution and display tests.
+*/
 export function workflow(overrides: Partial<Workflow> = {}): Workflow {
+	/* eslint-disable @typescript-eslint/naming-convention -- Persisted workflow JSON schema keys. */
 	return {
 		schema_version: 1,
 		name: 'deep-work',
@@ -43,4 +57,5 @@ export function workflow(overrides: Partial<Workflow> = {}): Workflow {
 		is_run: false,
 		...overrides,
 	};
+	/* eslint-enable @typescript-eslint/naming-convention */
 }

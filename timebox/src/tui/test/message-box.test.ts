@@ -7,7 +7,7 @@ import {
 	wrapMessage,
 } from '../message-box.js';
 
-test('computeScrollbar returns undefined when content fits and tracks scroll position on overflow', () => {
+void test('computeScrollbar returns undefined when content fits and tracks scroll position on overflow', () => {
 	assert.equal(computeScrollbar(10, 20, 0), undefined);
 	assert.equal(computeScrollbar(20, 20, 0), undefined);
 
@@ -21,17 +21,17 @@ test('computeScrollbar returns undefined when content fits and tracks scroll pos
 	assert.deepEqual(clamped, {top: 0, height: 10});
 });
 
-test('buildDivider stays within terminal width and shows scroll hints only on overflow', () => {
+void test('buildDivider stays within terminal width and shows scroll hints only on overflow', () => {
 	assert.equal(buildDivider(40, 0, 0), '─'.repeat(38));
 	const overflowBottom = buildDivider(60, 10, 0);
 	assert.equal(overflowBottom.length, 58);
-	assert.match(overflowBottom, /scroll/);
+	assert.match(overflowBottom, /scroll/v);
 	const overflowScrolled = buildDivider(60, 10, 4);
 	assert.equal(overflowScrolled.length, 58);
-	assert.match(overflowScrolled, /4 more below/);
+	assert.match(overflowScrolled, /4 more below/v);
 });
 
-test('wrapMessage splits single words longer than available width and preserves agent role', () => {
+void test('wrapMessage splits single words longer than available width and preserves agent role', () => {
 	const lines = wrapMessage({id: 1, role: 'timebox', text: 'a'.repeat(40)}, 24);
 	assert.ok(lines.length >= 3);
 	assert.equal(lines.map(line => line.text.trim()).join(''), 'a'.repeat(40));
@@ -68,7 +68,7 @@ test('wrapMessage splits single words longer than available width and preserves 
 	assert.equal(bold[1]?.bold, false);
 });
 
-test('buildTranscriptLines appends a non-empty blank line after each timebox or agent response', () => {
+void test('buildTranscriptLines appends a non-empty blank line after each timebox or agent response', () => {
 	const lines = buildTranscriptLines(
 		[
 			{id: 1, role: 'timebox', text: 'Status'},

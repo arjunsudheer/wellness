@@ -7,7 +7,11 @@ import {
 	type CommandContext,
 } from '../commands.js';
 import {failure, success, WorkflowStore} from '../../core/index.js';
-import {withTempDirectory, workflowInput} from '../../core/test/helpers.js';
+// eslint-disable-next-line node-test/no-import-test-files
+import {
+	withTemporaryDirectory,
+	workflowInput,
+} from '../../core/test/helpers.js';
 
 function createContext(store: CommandContext['store']) {
 	const responses: Array<{
@@ -29,7 +33,12 @@ function createContext(store: CommandContext['store']) {
 		},
 		setAlertsEnabled(enabled) {
 			calls.push(`alerts:${enabled}`);
-			return {workflow: '', remainingSeconds: 0, muted: !enabled, running: false};
+			return {
+				workflow: '',
+				remainingSeconds: 0,
+				muted: !enabled,
+				running: false,
+			};
 		},
 		stopWorkflow() {
 			calls.push('stopWorkflow');
@@ -47,8 +56,8 @@ function createContext(store: CommandContext['store']) {
 	return {context, responses, calls};
 }
 
-test('handleSlashCommand dispatches help, create, alerts, quit, and unknown commands', async () => {
-	await withTempDirectory(async directory => {
+void test('handleSlashCommand dispatches help, create, alerts, quit, and unknown commands', async () => {
+	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		const {context, responses, calls} = createContext(store);
 
@@ -66,7 +75,7 @@ test('handleSlashCommand dispatches help, create, alerts, quit, and unknown comm
 
 		await handleSlashCommand('/create', context);
 		assert.ok(calls.includes('startCreate'));
-		assert.match(responses[1]?.text ?? '', /Workflow name/);
+		assert.match(responses[1]?.text ?? '', /Workflow name/v);
 
 		await handleSlashCommand('/alerts off', context);
 		assert.ok(calls.includes('alerts:false'));
@@ -79,18 +88,18 @@ test('handleSlashCommand dispatches help, create, alerts, quit, and unknown comm
 		assert.ok(calls.includes('exit'));
 
 		await handleSlashCommand('/bogus', context);
-		assert.match(responses[4]?.text ?? '', /Unknown command: \/bogus/);
+		assert.match(responses[4]?.text ?? '', /Unknown command: \/bogus/v);
 	});
 });
 
-test('handleSlashCommand normalizes workflow names for show, run, and delete', async () => {
-	await withTempDirectory(async directory => {
+void test('handleSlashCommand normalizes workflow names for show, run, and delete', async () => {
+	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		await store.create(workflowInput('Deep Work'));
 		const {context, responses, calls} = createContext(store);
 
 		await handleSlashCommand('/show Deep Work', context);
-		assert.match(responses[0]?.text ?? '', /^deep-work\n/);
+		assert.match(responses[0]?.text ?? '', /^deep-work\n/v);
 
 		await handleSlashCommand('/run Deep Work', context);
 		assert.ok(calls.includes('startWorkflow:deep-work'));
@@ -100,8 +109,8 @@ test('handleSlashCommand normalizes workflow names for show, run, and delete', a
 	});
 });
 
-test('loadStatusMessage handles empty store and returns bold heading indices', async () => {
-	await withTempDirectory(async directory => {
+void test('loadStatusMessage handles empty store and returns bold heading indices', async () => {
+	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		const empty = await loadStatusMessage(store);
 		assert.equal(empty.text, 'No workflows yet. Use /create to add one.');
@@ -113,29 +122,39 @@ test('loadStatusMessage handles empty store and returns bold heading indices', a
 			index => lines[index],
 		);
 		assert.deepEqual(boldLines, ['Run today:', 'Not run yet:']);
-		assert.match(populated.text, /Not run yet:\n- morning/);
+		assert.match(populated.text, /Not run yet:\n- morning/v);
 	});
 });
 
-test('helpText uses /show and reflects the simplified command set and manual JSON editing instructions', () => {
+void test('helpText uses /show and reflects the simplified command set and manual JSON editing instructions', () => {
 	const text = helpText();
-	assert.match(text, /Workflows:/);
-	assert.match(text, /While a workflow is running:/);
-	assert.match(text, /Editing workflows:/);
-	assert.match(text, /~\/\.timebox\/workflows\/<name>\.json/);
-	assert.match(text, /\/show <name>/);
-	assert.match(text, /\/create/);
-	assert.match(text, /\/delete <name>/);
-	assert.match(text, /\/run <name>/);
-	assert.match(text, /\/alerts <on\|off>/);
-	assert.match(text, /\/stop/);
-	assert.match(text, /\/quit/);
-	for (const removed of ['/list', '/status', '/edit', '/add ', '/mute', '/unmute']) {
-		assert.equal(
-			text.includes(removed),
-			false,
-			`Expected helpText not to include '${removed}'`,
-		);
-	}
-	assert.doesNotMatch(text, /^\/cancel:/m);
+	assert.match(text, /Workflows:/v);
+	assert.match(text, /While a workflow is running:/v);
+	assert.match(text, /Editing workflows:/v);
+	assert.match(text, /~\/\.timebox\/workflows\/<name>\.json/v);
+	assert.match(text, /\/show <name>/v);
+	assert.match(text, /\/create/v);
+	assert.match(text, /\/delete <name>/v);
+	assert.match(text, /\/run <name>/v);
+	assert.match(text, /\/alerts <on\|off>/v);
+	assert.match(text, /\/stop/v);
+	assert.match(text, /\/quit/v);
+	const removedCommands = [
+		'/list',
+		'/status',
+		'/edit',
+		'/add ',
+		'/mute',
+		'/unmute',
+	];
+	const presentRemoved = removedCommands.filter(removed =>
+		text.includes(removed),
+	);
+	assert.deepEqual(
+		presentRemoved,
+		[],
+		`Expected helpText not to include ${presentRemoved.join(', ')}`,
+	);
+
+	assert.doesNotMatch(text, /^\/cancel:/mv);
 });
