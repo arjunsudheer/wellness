@@ -1,4 +1,4 @@
-# Optional NVIDIA GPU override for llama.cpp (auto-selected by ./up.sh when available).
+# Optional NVIDIA GPU override for llama.cpp (auto-selected by ./install.sh when available).
 # Manual usage: docker compose -f compose.yaml -f compose.gpu.yaml up --build
 services:
   llama-cpp:

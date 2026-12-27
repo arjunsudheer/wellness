@@ -5,6 +5,7 @@ type MockItem = {
   name: string
   date: string
   completed: boolean
+  status: 'Active' | 'Completed' | 'Overdue'
   belongsTo: string
 }
 
@@ -66,6 +67,7 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
           name: body.name,
           date: body.dueDate,
           completed: body.status === 'Completed',
+          status: body.status as MockItem['status'],
           belongsTo: String(body.belongsTo),
         }
         items.push(created)
@@ -86,6 +88,7 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
                 name: body.name,
                 date: body.dueDate,
                 completed: body.status === 'Completed',
+                status: body.status as MockItem['status'],
               }
             : item,
         )
@@ -109,6 +112,7 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
           name: 'Coach-suggested step',
           date: '2099-01-15',
           completed: false,
+          status: 'Active',
           belongsTo: '0',
         })
         await route.fulfill({

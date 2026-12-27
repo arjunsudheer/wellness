@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!motivaitor/app/web/src/lib/
 lib64/
 parts/
 sdist/

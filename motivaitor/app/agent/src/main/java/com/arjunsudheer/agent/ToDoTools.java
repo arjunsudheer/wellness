@@ -3,38 +3,83 @@ package com.arjunsudheer.agent;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 import com.arjunsudheer.agent.dto.ToDoItemDto;
 import com.arjunsudheer.agent.dto.ToDoListDto;
 import com.embabel.agent.api.annotation.LlmTool;
 
+/**
+ * Embabel {@link LlmTool} adapter exposing full CRUD operations on to-do lists and items
+ * directly over the core API's scoped REST endpoints (no direct database credentials or access).
+ */
 @Component
 public class ToDoTools {
 
-    static final String DEFAULT_GROUP_NAME = "My Tasks";
-    static final int DEFAULT_GROUP_ID = 0;
+    private static final String DEFAULT_GROUP_NAME = "My Tasks";
+    private static final int DEFAULT_GROUP_ID = 0;
     private static final Set<String> VALID_STATUSES = Set.of("Active", "Completed", "Overdue");
 
-    private final ToDoApiClient apiClient;
+    private record CreateGroupRequest(String name) {}
+    private record RenameGroupRequest(int id, String name) {}
+    private record CreateItemRequest(String name, String dueDate, String status, int belongsTo) {}
+    private record UpdateItemRequest(int id, String name, String dueDate, String status) {}
+
+    private record GroupResolution(Integer id, String error) {
+        static GroupResolution ok(int id) {
+            return new GroupResolution(id, null);
+        }
+
+        static GroupResolution fail(String error) {
+            return new GroupResolution(null, error);
+        }
+    }
+
+    private final RestClient restClient;
     private final Clock clock;
 
-    public ToDoTools(ToDoApiClient apiClient, Clock clock) {
-        this.apiClient = apiClient;
+    /**
+     * Creates a tool adapter targeting the core API over the internal Docker network.
+     *
+     * @param apiBaseUrl base URL of the core API service
+     * @param clock      clock used for default due dates and status derivation on writes
+     */
+    @Autowired
+    public ToDoTools(
+            @Value("${app.api.base-url:http://localhost:8080}") String apiBaseUrl,
+            Clock clock) {
+        this(buildDefaultRestClient(apiBaseUrl), clock);
+    }
+
+    // Package-private seam allows unit tests to bind MockRestServiceServer without starting HTTP.
+    ToDoTools(RestClient restClient, Clock clock) {
+        this.restClient = restClient;
         this.clock = clock;
     }
 
+    /**
+     * Lists all to-do lists with their IDs and names.
+     *
+     * @return newline-delimited list summary or error text for the LLM
+     */
     @LlmTool(description = "List all to-do lists (groups) with their IDs and names.")
     public String listToDoGroups() {
         try {
-            Map<Integer, String> groups = apiClient.getToDoLists();
+            Map<Integer, String> groups = fetchGroups();
             if (groups.isEmpty()) {
                 return "No to-do lists found.";
             }
@@ -46,93 +91,124 @@ public class ToDoTools {
         }
     }
 
+    /**
+     * Creates a new to-do list, defaulting blank names to {@code "Untitled List"}.
+     *
+     * @param name desired name of the new list
+     * @return confirmation or error text for the LLM
+     */
     @LlmTool(description = "Create a new to-do list (group).")
     public String addToDoGroup(
             @LlmTool.Param(description = "Name of the new to-do list") String name) {
         String normalized = (name == null || name.trim().isEmpty()) ? "Untitled List" : name.trim();
         try {
-            ToDoListDto created = apiClient.addToDoList(normalized);
+            ToDoListDto created = restClient.post()
+                    .uri("/addToDoList")
+                    .body(new CreateGroupRequest(normalized))
+                    .retrieve()
+                    .body(ToDoListDto.class);
             return "Created list '" + created.name() + "' (id=" + created.id() + ").";
         } catch (RestClientException ex) {
             return "Could not create list '" + normalized + "': " + ex.getMessage();
         }
     }
 
+    /**
+     * Renames an existing non-default to-do list.
+     *
+     * @param currentName current name of the list
+     * @param newName     new name for the list
+     * @return confirmation or error text for the LLM
+     */
     @LlmTool(description = "Rename an existing to-do list (group). Cannot rename the default 'My Tasks' list.")
     public String renameToDoGroup(
             @LlmTool.Param(description = "Current name of the list to rename") String currentName,
             @LlmTool.Param(description = "New name for the list") String newName) {
-        if (currentName == null || currentName.trim().isEmpty()) {
-            return "Current list name is required.";
-        }
         if (newName == null || newName.trim().isEmpty()) {
             return "New list name is required.";
         }
         try {
-            Optional<Integer> groupId = findGroupIdByName(currentName.trim());
-            if (groupId.isEmpty()) {
-                return "List '" + currentName.trim() + "' was not found.";
+            GroupResolution resolution = resolveMutableGroupId(currentName, "rename", "Current list name is required.");
+            if (resolution.error() != null) {
+                return resolution.error();
             }
-            if (groupId.get() == DEFAULT_GROUP_ID) {
-                return "Cannot rename the default '" + DEFAULT_GROUP_NAME + "' list.";
-            }
-            ToDoListDto updated = apiClient.renameToDoList(groupId.get(), newName.trim());
+            ToDoListDto updated = restClient.patch()
+                    .uri("/updateToDoList")
+                    .body(new RenameGroupRequest(resolution.id(), newName.trim()))
+                    .retrieve()
+                    .body(ToDoListDto.class);
             return "Renamed list '" + currentName.trim() + "' to '" + updated.name() + "'.";
         } catch (RestClientException ex) {
             return "Could not rename list '" + currentName.trim() + "': " + ex.getMessage();
         }
     }
 
+    /**
+     * Deletes an existing non-default to-do list and its tasks.
+     *
+     * @param name name of the list to delete
+     * @return confirmation or error text for the LLM
+     */
     @LlmTool(description = "Delete a to-do list (group) and its tasks by name. Cannot delete 'My Tasks'.")
     public String deleteToDoGroup(
             @LlmTool.Param(description = "Name of the list to delete") String name) {
-        if (name == null || name.trim().isEmpty()) {
-            return "List name is required.";
-        }
         try {
-            Optional<Integer> groupId = findGroupIdByName(name.trim());
-            if (groupId.isEmpty()) {
-                return "List '" + name.trim() + "' was not found.";
+            GroupResolution resolution = resolveMutableGroupId(name, "delete", "List name is required.");
+            if (resolution.error() != null) {
+                return resolution.error();
             }
-            if (groupId.get() == DEFAULT_GROUP_ID) {
-                return "Cannot delete the default '" + DEFAULT_GROUP_NAME + "' list.";
-            }
-            apiClient.deleteToDoList(groupId.get());
+            restClient.delete()
+                    .uri(uriBuilder -> uriBuilder.path("/deleteToDoList").queryParam("id", resolution.id()).build())
+                    .retrieve()
+                    .toBodilessEntity();
             return "Deleted list '" + name.trim() + "'.";
         } catch (RestClientException ex) {
             return "Could not delete list '" + name.trim() + "': " + ex.getMessage();
         }
     }
 
+    /**
+     * Lists to-do items across all lists or filtered by list name.
+     *
+     * @param belongsTo optional list name filter, or empty/null for all lists
+     * @return formatted task lines displaying the core API's persisted status
+     */
     @LlmTool(description = "List to-do items with their ID, name, due date, completion status, and list name. Pass an empty string for belongsTo to list items across all groups.")
     public String listToDoItems(
             @LlmTool.Param(description = "Optional list name to filter by, or empty string for all lists", required = false) String belongsTo) {
         try {
-            Map<Integer, String> groups = apiClient.getToDoLists();
+            Map<Integer, String> groups = fetchGroups();
             List<ToDoItemDto> items;
             if (belongsTo == null || belongsTo.trim().isEmpty()) {
-                items = apiClient.getAllToDoItems();
+                items = fetchAllItems();
             } else {
                 Optional<Integer> groupId = matchGroupId(groups, belongsTo.trim());
                 if (groupId.isEmpty()) {
                     return "List '" + belongsTo.trim() + "' was not found.";
                 }
-                items = apiClient.getToDoItemsByGroup(groupId.get());
+                items = fetchItemsByGroup(groupId.get());
             }
 
             if (items.isEmpty()) {
                 return "No to-do items found.";
             }
 
-            LocalDate today = LocalDate.now(clock);
             return items.stream()
-                    .map(item -> formatItem(item, groups, today))
+                    .map(item -> formatItem(item, groups))
                     .collect(Collectors.joining("\n"));
         } catch (RestClientException ex) {
             return "Error fetching to-do items: " + ex.getMessage();
         }
     }
 
+    /**
+     * Adds a new to-do item, defaulting {@code dueDate} to today and {@code belongsTo} to {@code "My Tasks"}.
+     *
+     * @param name      task name
+     * @param dueDate   optional ISO-8601 due date ({@code YYYY-MM-DD})
+     * @param belongsTo optional target list name; returns a not-found message if explicitly named list is missing
+     * @return confirmation or error text for the LLM
+     */
     @LlmTool(description = "Add a new to-do item. Defaults dueDate to today and belongsTo to 'My Tasks' if omitted.")
     public String addToDoItem(
             @LlmTool.Param(description = "Name of the to-do item") String name,
@@ -141,36 +217,162 @@ public class ToDoTools {
         if (name == null || name.trim().isEmpty()) {
             return "Task name is required.";
         }
+        LocalDate today = LocalDate.now(clock);
         LocalDate parsedDate;
         try {
             parsedDate = (dueDate == null || dueDate.trim().isEmpty())
-                    ? LocalDate.now(clock)
+                    ? today
                     : LocalDate.parse(dueDate.trim());
         } catch (DateTimeParseException ex) {
             return "Invalid date format. Please use YYYY-MM-DD.";
         }
 
-        String targetGroup = (belongsTo == null || belongsTo.trim().isEmpty())
-                ? DEFAULT_GROUP_NAME
-                : belongsTo.trim();
         try {
-            int groupId = findGroupIdByName(targetGroup).orElse(DEFAULT_GROUP_ID);
-            String status = parsedDate.isBefore(LocalDate.now(clock)) ? "Overdue" : "Active";
-            ToDoItemDto created = apiClient.addToDoItem(name.trim(), parsedDate.toString(), status, groupId);
+            int groupId;
+            if (belongsTo == null || belongsTo.trim().isEmpty()) {
+                groupId = DEFAULT_GROUP_ID;
+            } else {
+                String targetGroup = belongsTo.trim();
+                Optional<Integer> found = matchGroupId(fetchGroups(), targetGroup);
+                if (found.isEmpty()) {
+                    return "List '" + targetGroup + "' was not found.";
+                }
+                groupId = found.get();
+            }
+            String status = deriveStatus(false, parsedDate, today);
+            ToDoItemDto created = restClient.post()
+                    .uri("/addToDoItem")
+                    .body(new CreateItemRequest(name.trim(), parsedDate.toString(), status, groupId))
+                    .retrieve()
+                    .body(ToDoItemDto.class);
             return "Created task '" + created.name() + "' (id=" + created.id() + ", due=" + created.date() + ").";
         } catch (RestClientException ex) {
             return "Could not create task '" + name.trim() + "': " + ex.getMessage();
         }
     }
 
+    /**
+     * Partially updates an existing to-do item; blank/null fields preserve current values.
+     *
+     * @param id      item identifier
+     * @param name    optional new task name
+     * @param dueDate optional new due date ({@code YYYY-MM-DD})
+     * @param status  optional new status ({@code Active}, {@code Completed}, or {@code Overdue})
+     * @return confirmation or error text for the LLM
+     */
     @LlmTool(description = "Update an existing to-do item's name, due date (YYYY-MM-DD), and/or status ('Active', 'Completed', or 'Overdue'). Leave any field empty to keep its current value.")
     public String updateToDoItem(
             @LlmTool.Param(description = "Numeric ID of the to-do item to update") int id,
             @LlmTool.Param(description = "New task name, or empty to keep current name", required = false) String name,
             @LlmTool.Param(description = "New due date in YYYY-MM-DD format, or empty to keep current date", required = false) String dueDate,
             @LlmTool.Param(description = "New status: Active, Completed, or Overdue, or empty to keep current status", required = false) String status) {
+        String normalizedStatus = null;
+        if (status != null && !status.trim().isEmpty()) {
+            normalizedStatus = status.trim();
+            if (!VALID_STATUSES.contains(normalizedStatus)) {
+                return "Invalid status '" + normalizedStatus + "'. Use Active, Completed, or Overdue.";
+            }
+        }
+        return saveItemUpdate(id, name, dueDate, normalizedStatus, null);
+    }
+
+    /**
+     * Marks a to-do item completed or incomplete by ID.
+     *
+     * @param id        item identifier
+     * @param completed {@code true} to mark completed, {@code false} to revert to {@code Active}/{@code Overdue}
+     * @return confirmation or error text for the LLM
+     */
+    @LlmTool(description = "Mark a to-do item as completed or incomplete by its ID.")
+    public String setToDoItemCompletion(
+            @LlmTool.Param(description = "Numeric ID of the to-do item") int id,
+            @LlmTool.Param(description = "true to mark completed, false to mark active/overdue") boolean completed) {
+        return saveItemUpdate(id, null, null, null, completed);
+    }
+
+    /**
+     * Deletes a single to-do item by ID.
+     *
+     * @param id item identifier
+     * @return confirmation or error text for the LLM
+     */
+    @LlmTool(description = "Delete a single to-do item by its ID.")
+    public String deleteToDoItem(
+            @LlmTool.Param(description = "Numeric ID of the to-do item to delete") int id) {
         try {
-            Optional<ToDoItemDto> existingOpt = apiClient.getAllToDoItems().stream()
+            restClient.delete()
+                    .uri(uriBuilder -> uriBuilder.path("/deleteToDoItem").queryParam("id", id).build())
+                    .retrieve()
+                    .toBodilessEntity();
+            return "Deleted task id=" + id + ".";
+        } catch (RestClientException ex) {
+            return "Could not delete task id=" + id + ": " + ex.getMessage();
+        }
+    }
+
+    /**
+     * Deletes all completed to-do items across all lists.
+     *
+     * @return confirmation with deletion count or error text for the LLM
+     */
+    @LlmTool(description = "Delete all completed to-do items across all lists.")
+    public String deleteCompletedToDoItems() {
+        try {
+            Map<String, Integer> body = restClient.delete()
+                    .uri("/deleteCompletedToDoItems")
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<>() {});
+            int deletedCount = body == null ? 0 : body.getOrDefault("deletedCount", 0);
+            return "Deleted " + deletedCount + " completed task(s).";
+        } catch (RestClientException ex) {
+            return "Could not delete completed tasks: " + ex.getMessage();
+        }
+    }
+
+    private static RestClient buildDefaultRestClient(String apiBaseUrl) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5_000);
+        factory.setReadTimeout(15_000);
+        return RestClient.builder()
+                .baseUrl(apiBaseUrl)
+                .requestFactory(factory)
+                .build();
+    }
+
+    private Map<Integer, String> fetchGroups() {
+        Map<Integer, String> lists = restClient.get()
+                .uri("/getToDoLists")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+        return lists == null ? Collections.emptyMap() : lists;
+    }
+
+    private List<ToDoItemDto> fetchAllItems() {
+        ToDoItemDto[] items = restClient.get()
+                .uri("/getToDoItems")
+                .retrieve()
+                .body(ToDoItemDto[].class);
+        return items == null ? List.of() : Arrays.asList(items);
+    }
+
+    private List<ToDoItemDto> fetchItemsByGroup(int groupId) {
+        ToDoItemDto[] items = restClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/getToDoItems").queryParam("id", groupId).build())
+                .retrieve()
+                .body(ToDoItemDto[].class);
+        return items == null ? List.of() : Arrays.asList(items);
+    }
+
+    // Separate `completedOverride` from `validatedStatus` so uncompleting a task explicitly
+    // recomputes Active vs. Overdue rather than overloading blank status strings to mean "keep current".
+    private String saveItemUpdate(
+            int id,
+            String name,
+            String dueDate,
+            String validatedStatus,
+            Boolean completedOverride) {
+        try {
+            Optional<ToDoItemDto> existingOpt = fetchAllItems().stream()
                     .filter(item -> item.id() == id)
                     .findFirst();
             if (existingOpt.isEmpty()) {
@@ -187,22 +389,18 @@ public class ToDoTools {
                 return "Invalid date format. Please use YYYY-MM-DD.";
             }
 
-            String nextStatus;
-            if (status == null || status.trim().isEmpty()) {
-                if (existing.completed()) {
-                    nextStatus = "Completed";
-                } else {
-                    nextStatus = parsedDate.isBefore(LocalDate.now(clock)) ? "Overdue" : "Active";
-                }
-            } else {
-                String trimmedStatus = status.trim();
-                if (!VALID_STATUSES.contains(trimmedStatus)) {
-                    return "Invalid status '" + trimmedStatus + "'. Use Active, Completed, or Overdue.";
-                }
-                nextStatus = trimmedStatus;
-            }
+            String nextStatus = validatedStatus != null
+                    ? validatedStatus
+                    : deriveStatus(
+                            completedOverride != null ? completedOverride : existing.completed(),
+                            parsedDate,
+                            LocalDate.now(clock));
 
-            ToDoItemDto updated = apiClient.updateToDoItem(id, nextName, parsedDate.toString(), nextStatus);
+            ToDoItemDto updated = restClient.patch()
+                    .uri("/updateToDoItem")
+                    .body(new UpdateItemRequest(id, nextName, parsedDate.toString(), nextStatus))
+                    .retrieve()
+                    .body(ToDoItemDto.class);
             return "Updated task id=" + updated.id() + ": '" + updated.name() + "' (due=" + updated.date()
                     + ", status=" + nextStatus + ").";
         } catch (RestClientException ex) {
@@ -210,38 +408,23 @@ public class ToDoTools {
         }
     }
 
-    @LlmTool(description = "Mark a to-do item as completed or incomplete by its ID.")
-    public String setToDoItemCompletion(
-            @LlmTool.Param(description = "Numeric ID of the to-do item") int id,
-            @LlmTool.Param(description = "true to mark completed, false to mark active/overdue") boolean completed) {
-        return updateToDoItem(id, "", "", completed ? "Completed" : "");
-    }
-
-    @LlmTool(description = "Delete a single to-do item by its ID.")
-    public String deleteToDoItem(
-            @LlmTool.Param(description = "Numeric ID of the to-do item to delete") int id) {
-        try {
-            apiClient.deleteToDoItem(id);
-            return "Deleted task id=" + id + ".";
-        } catch (RestClientException ex) {
-            return "Could not delete task id=" + id + ": " + ex.getMessage();
+    // Shared guard enforces existence and protects the seeded default list across rename/delete.
+    private GroupResolution resolveMutableGroupId(String rawName, String action, String blankMessage) {
+        if (rawName == null || rawName.trim().isEmpty()) {
+            return GroupResolution.fail(blankMessage);
         }
-    }
-
-    @LlmTool(description = "Delete all completed to-do items across all lists.")
-    public String deleteCompletedToDoItems() {
-        try {
-            int deletedCount = apiClient.deleteCompletedToDoItems();
-            return "Deleted " + deletedCount + " completed task(s).";
-        } catch (RestClientException ex) {
-            return "Could not delete completed tasks: " + ex.getMessage();
+        String trimmed = rawName.trim();
+        Optional<Integer> groupId = matchGroupId(fetchGroups(), trimmed);
+        if (groupId.isEmpty()) {
+            return GroupResolution.fail("List '" + trimmed + "' was not found.");
         }
+        if (groupId.get() == DEFAULT_GROUP_ID) {
+            return GroupResolution.fail("Cannot " + action + " the default '" + DEFAULT_GROUP_NAME + "' list.");
+        }
+        return GroupResolution.ok(groupId.get());
     }
 
-    private Optional<Integer> findGroupIdByName(String name) {
-        return matchGroupId(apiClient.getToDoLists(), name);
-    }
-
+    // Case-insensitive match makes natural-language list references forgiving for local models.
     private static Optional<Integer> matchGroupId(Map<Integer, String> groups, String name) {
         return groups.entrySet().stream()
                 .filter(entry -> entry.getValue().equalsIgnoreCase(name))
@@ -249,20 +432,25 @@ public class ToDoTools {
                 .findFirst();
     }
 
-    private static String formatItem(ToDoItemDto item, Map<Integer, String> groups, LocalDate today) {
+    // Display the persisted status from the core API directly so reads stay consistent with
+    // the midnight/startup status refresh job instead of recomputing overdue state here.
+    private static String formatItem(ToDoItemDto item, Map<Integer, String> groups) {
         String listName = resolveListName(item.belongsTo(), groups);
-        String status;
-        if (item.completed()) {
-            status = "Completed";
-        } else if (isOverdue(item.date(), today)) {
-            status = "Overdue";
-        } else {
-            status = "Active";
-        }
+        String status = (item.status() != null && !item.status().isBlank())
+                ? item.status()
+                : (item.completed() ? "Completed" : "Active");
         return "[id=" + item.id() + "] " + item.name()
                 + " | list=" + listName
                 + " | due=" + item.date()
                 + " | status=" + status;
+    }
+
+    // Used only on write paths (create/update/uncomplete) when choosing the initial status to persist.
+    private static String deriveStatus(boolean completed, LocalDate dueDate, LocalDate today) {
+        if (completed) {
+            return "Completed";
+        }
+        return (dueDate != null && dueDate.isBefore(today)) ? "Overdue" : "Active";
     }
 
     private static String resolveListName(String belongsTo, Map<Integer, String> groups) {
@@ -270,17 +458,6 @@ public class ToDoTools {
             return groups.getOrDefault(Integer.parseInt(belongsTo), DEFAULT_GROUP_NAME);
         } catch (NumberFormatException ex) {
             return DEFAULT_GROUP_NAME;
-        }
-    }
-
-    static boolean isOverdue(String dueDate, LocalDate today) {
-        if (dueDate == null || dueDate.isBlank()) {
-            return false;
-        }
-        try {
-            return LocalDate.parse(dueDate).isBefore(today);
-        } catch (DateTimeParseException ex) {
-            return false;
         }
     }
 }

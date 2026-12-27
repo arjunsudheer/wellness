@@ -54,6 +54,25 @@ describe('Sidebar', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create a list' })).not.toBeInTheDocument())
   })
 
+  it('ignores blank submissions and closes dialog via Cancel and close button', () => {
+    const onAddTodoList = vi.fn()
+    renderSidebar({ onAddTodoList, todoLists: new Map() })
+
+    expect(screen.getByText(/will appear here when the API is connected/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'New list' }))
+    fireEvent.change(screen.getByLabelText('List name'), { target: { value: '   ' } })
+    fireEvent.submit(screen.getByRole('button', { name: 'Create list' }).closest('form')!)
+    expect(onAddTodoList).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog', { name: 'Create a list' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'New list' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog', { name: 'Create a list' })).not.toBeInTheDocument()
+  })
+
   it('calls selection, deletion, mobile toggle, and settings callbacks', () => {
     const { props } = renderSidebar({ mobileMenuOpen: true })
 

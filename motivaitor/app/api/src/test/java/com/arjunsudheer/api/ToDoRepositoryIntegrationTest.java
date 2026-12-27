@@ -63,9 +63,25 @@ class ToDoRepositoryIntegrationTest {
                 .isInstanceOf(DuplicateKeyException.class);
 
         ToDoItemDto item = repository.createItem("Ship PR", LocalDate.of(2099, 1, 1), "Active", work.id());
-        assertThat(repository.findItemById(item.id())).isPresent();
+        assertThat(repository.findAllItems()).extracting(ToDoItemDto::id).contains(item.id());
 
         repository.deleteGroup(work.id());
-        assertThat(repository.findItemById(item.id())).isEmpty();
+        assertThat(repository.findAllItems()).extracting(ToDoItemDto::id).doesNotContain(item.id());
+    }
+
+    @Test
+    void marksPastDueActiveItemsAsOverdue() {
+        ToDoListDto work = repository.createGroup("Work");
+        ToDoItemDto pastActive = repository.createItem("Late task", LocalDate.of(2026, 12, 20), "Active", work.id());
+        ToDoItemDto dueToday = repository.createItem("Today task", LocalDate.of(2026, 12, 27), "Active", work.id());
+        ToDoItemDto pastCompleted = repository.createItem("Done task", LocalDate.of(2026, 12, 10), "Completed", work.id());
+
+        int updated = repository.markOverdueItems(LocalDate.of(2026, 12, 27));
+        assertThat(updated).isEqualTo(1);
+
+        var items = repository.findAllItems();
+        assertThat(items).filteredOn(i -> i.id() == pastActive.id()).extracting(ToDoItemDto::status).containsExactly("Overdue");
+        assertThat(items).filteredOn(i -> i.id() == dueToday.id()).extracting(ToDoItemDto::status).containsExactly("Active");
+        assertThat(items).filteredOn(i -> i.id() == pastCompleted.id()).extracting(ToDoItemDto::status).containsExactly("Completed");
     }
 }

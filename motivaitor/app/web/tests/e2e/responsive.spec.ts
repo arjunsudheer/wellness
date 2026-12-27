@@ -84,7 +84,7 @@ test('desktop layout shows the task navigation and creation action', async ({ pa
 test('shows the overdue warning when the list has overdue tasks', async ({ page }) => {
   await page.route('http://localhost:8080/getToDoItems**', async (route) => {
     await route.fulfill({
-      json: [{ id: 1, name: 'Past due task', date: '2000-01-01', completed: false, belongsTo: '0' }],
+      json: [{ id: 1, name: 'Past due task', date: '2000-01-01', completed: false, status: 'Overdue', belongsTo: '0' }],
     })
   })
 

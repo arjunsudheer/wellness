@@ -1,6 +1,5 @@
 package com.arjunsudheer.agent;
 
-import com.arjunsudheer.agent.dto.CheckInPrompt;
 import com.arjunsudheer.agent.dto.CoachPrompt;
 import com.arjunsudheer.agent.dto.CoachReply;
 import com.embabel.agent.api.annotation.AchievesGoal;
@@ -8,15 +7,33 @@ import com.embabel.agent.api.annotation.Action;
 import com.embabel.agent.api.annotation.Agent;
 import com.embabel.agent.api.common.OperationContext;
 
+/**
+ * Embabel coaching agent that helps users inspect, organize, and break down to-do items.
+ */
 @Agent(description = "Helps users manage to-do lists, break down large tasks, and check in daily on overdue items.")
 public class MotivaitorCoachAgent {
 
     private final ToDoTools toDoTools;
 
+    /**
+     * Creates the coach agent with access to scoped to-do REST tools.
+     *
+     * @param toDoTools LLM tool object delegating to the core API
+     */
     public MotivaitorCoachAgent(ToDoTools toDoTools) {
         this.toDoTools = toDoTools;
     }
 
+    /**
+     * Generates a plain-text coaching reply using conversation history and to-do tools.
+     *
+     * <p>Tools remain attached even for daily check-in sessions so the agent can answer
+     * follow-up queries about lists and tasks.
+     *
+     * @param input   date, prior transcript, and latest prompt
+     * @param context Embabel operation context providing LLM access
+     * @return trimmed plain-text reply
+     */
     @AchievesGoal(description = "Reply to the user's coaching request using to-do list tools when helpful.")
     @Action
     public CoachReply respondToUser(CoachPrompt input, OperationContext context) {
@@ -26,6 +43,7 @@ public class MotivaitorCoachAgent {
                 You can inspect, add, rename, and delete lists, and inspect, add, update, complete/uncomplete, and delete tasks using the provided tools.
                 When a user shares a large goal, break it into small actionable tasks with realistic due dates.
                 When updating or deleting an existing list or task, list items/groups first if you do not already know the exact ID or name.
+                If the prompt asks for a daily check-in or instructs you not to modify any tasks yet, you may still use read-only tools to answer queries, but avoid calling mutating tools until the user confirms.
 
                 Conversation history:
                 %s
@@ -41,38 +59,6 @@ public class MotivaitorCoachAgent {
         String text = context.ai()
                 .withDefaultLlm()
                 .withToolObject(toDoTools)
-                .generateText(prompt);
-
-        return new CoachReply(text == null ? "" : text.trim());
-    }
-
-    @AchievesGoal(description = "Generate the daily 5:00 PM check-in covering incomplete and overdue tasks.")
-    @Action
-    public CoachReply generateDailyCheckIn(CheckInPrompt input, OperationContext context) {
-        String incomplete = input.incompleteTasks().isEmpty()
-                ? "- None"
-                : String.join("\n", input.incompleteTasks().stream().map(task -> "- " + task).toList());
-        String overdue = input.overdueTasks().isEmpty()
-                ? "- None"
-                : String.join("\n", input.overdueTasks().stream().map(task -> "- " + task).toList());
-
-        String prompt = """
-                You are motivAItor doing your daily 5:00 PM check-in on %s.
-                Write a concise, supportive plain-text message that:
-                1. Lists the incomplete (upcoming/active) tasks.
-                2. Lists any overdue tasks.
-                3. For each overdue task, explicitly asks why it is overdue and offers to help restructure, reschedule, or break it into smaller steps.
-                Do not modify any tasks yet; wait for the user's reply.
-
-                Incomplete tasks:
-                %s
-
-                Overdue tasks:
-                %s
-                """.formatted(input.currentDate(), incomplete, overdue);
-
-        String text = context.ai()
-                .withDefaultLlm()
                 .generateText(prompt);
 
         return new CoachReply(text == null ? "" : text.trim());

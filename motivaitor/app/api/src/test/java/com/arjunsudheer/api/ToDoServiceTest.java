@@ -7,14 +7,17 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
@@ -32,19 +35,24 @@ class ToDoServiceTest {
     @Mock
     private ToDoRepository repository;
 
-    @InjectMocks
     private ToDoService service;
+
+    @BeforeEach
+    void setUp() {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-27T08:00:00Z"), ZoneOffset.UTC);
+        service = new ToDoService(repository, fixedClock);
+    }
 
     @Test
     void getToDoListsDelegatesToRepository() {
         when(repository.findAllGroups()).thenReturn(Map.of(0, "My Tasks", 1, "Work"));
 
-        assertThat(service.getToDoLists()).containsExactly(Map.entry(0, "My Tasks"), Map.entry(1, "Work"));
+        assertThat(service.getToDoLists()).containsOnly(Map.entry(0, "My Tasks"), Map.entry(1, "Work"));
     }
 
     @Test
     void getToDoItemsReturnsAllWhenGroupIdIsNullOrNegative() {
-        List<ToDoItemDto> all = List.of(new ToDoItemDto(1, "Task", "2099-01-01", false, "0"));
+        List<ToDoItemDto> all = List.of(new ToDoItemDto(1, "Task", "2099-01-01", false, "Active", "0"));
         when(repository.findAllItems()).thenReturn(all);
 
         assertThat(service.getToDoItems(null)).isEqualTo(all);
@@ -53,7 +61,7 @@ class ToDoServiceTest {
 
     @Test
     void getToDoItemsFiltersByGroupId() {
-        List<ToDoItemDto> items = List.of(new ToDoItemDto(2, "Work Task", "2099-01-01", false, "1"));
+        List<ToDoItemDto> items = List.of(new ToDoItemDto(2, "Work Task", "2099-01-01", false, "Active", "1"));
         when(repository.findItemsByGroup(1)).thenReturn(items);
 
         assertThat(service.getToDoItems(1)).isEqualTo(items);
@@ -132,13 +140,17 @@ class ToDoServiceTest {
     }
 
     @Test
-    void createToDoItemNormalizesUnknownStatusToActive() {
+    void createToDoItemDefaultsBlankStatusToActiveAndRejectsInvalidStatus() {
         when(repository.groupExists(0)).thenReturn(true);
-        ToDoItemDto expected = new ToDoItemDto(10, "Buy milk", "2099-05-01", false, "0");
+        ToDoItemDto expected = new ToDoItemDto(10, "Buy milk", "2099-05-01", false, "Active", "0");
         when(repository.createItem("Buy milk", LocalDate.of(2099, 5, 1), "Active", 0)).thenReturn(expected);
 
-        assertThat(service.createToDoItem(new CreateToDoItemRequest("Buy milk", "2099-05-01", "Weird", 0)))
+        assertThat(service.createToDoItem(new CreateToDoItemRequest("Buy milk", "2099-05-01", "  ", 0)))
                 .isEqualTo(expected);
+
+        assertThatThrownBy(() -> service.createToDoItem(new CreateToDoItemRequest("Buy milk", "2099-05-01", "Weird", 0)))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Invalid status");
     }
 
     @Test
@@ -146,19 +158,28 @@ class ToDoServiceTest {
         assertThatThrownBy(() -> service.updateToDoItem(new UpdateToDoItemRequest(1, "Task", "2099-01-01", "Invalid")))
                 .isInstanceOf(BadRequestException.class);
 
-        when(repository.updateItem(anyInt(), anyString(), org.mockito.ArgumentMatchers.any(), anyString())).thenReturn(0);
+        when(repository.updateItem(anyInt(), anyString(), org.mockito.ArgumentMatchers.any(), anyString()))
+                .thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.updateToDoItem(new UpdateToDoItemRequest(77, "Task", "2099-01-01", "Completed")))
                 .isInstanceOf(NotFoundException.class);
     }
 
     @Test
     void updateToDoItemReturnsUpdatedRecord() {
-        ToDoItemDto updated = new ToDoItemDto(1, "Done task", "2099-01-01", true, "0");
-        when(repository.updateItem(1, "Done task", LocalDate.of(2099, 1, 1), "Completed")).thenReturn(1);
-        when(repository.findItemById(1)).thenReturn(Optional.of(updated));
+        ToDoItemDto updated = new ToDoItemDto(1, "Done task", "2099-01-01", true, "Completed", "0");
+        when(repository.updateItem(1, "Done task", LocalDate.of(2099, 1, 1), "Completed"))
+                .thenReturn(Optional.of(updated));
 
         assertThat(service.updateToDoItem(new UpdateToDoItemRequest(1, "Done task", "2099-01-01", "Completed")))
                 .isEqualTo(updated);
+    }
+
+    @Test
+    void markOverdueTasksUsesClockDate() {
+        when(repository.markOverdueItems(LocalDate.of(2026, 12, 27))).thenReturn(2);
+
+        assertThat(service.markOverdueTasks()).isEqualTo(2);
+        verify(repository).markOverdueItems(LocalDate.of(2026, 12, 27));
     }
 
     @Test
@@ -170,10 +191,17 @@ class ToDoServiceTest {
     }
 
     @Test
-    void deleteCompletedToDoItemsReturnsDeletedCount() {
-        when(repository.deleteCompletedItems()).thenReturn(3);
+    void deleteCompletedToDoItemsScopesToGroupAndValidatesExistence() {
+        when(repository.deleteCompletedItems(null)).thenReturn(3);
+        assertThat(service.deleteCompletedToDoItems(null)).isEqualTo(3);
+        verify(repository).deleteCompletedItems(null);
 
-        assertThat(service.deleteCompletedToDoItems()).isEqualTo(3);
-        verify(repository).deleteCompletedItems();
+        when(repository.groupExists(2)).thenReturn(true);
+        when(repository.deleteCompletedItems(2)).thenReturn(1);
+        assertThat(service.deleteCompletedToDoItems(2)).isEqualTo(1);
+
+        when(repository.groupExists(99)).thenReturn(false);
+        assertThatThrownBy(() -> service.deleteCompletedToDoItems(99))
+                .isInstanceOf(NotFoundException.class);
     }
 }

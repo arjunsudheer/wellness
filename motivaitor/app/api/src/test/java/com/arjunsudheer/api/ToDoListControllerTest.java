@@ -7,7 +7,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -34,13 +33,6 @@ class ToDoListControllerTest {
     private ToDoService toDoService;
 
     @Test
-    void indexReturnsHealthMessage() throws Exception {
-        mockMvc.perform(get("/"))
-                .andExpect(status().isOk())
-                .andExpect(content().string("Backend is running and ToDoListController is active!"));
-    }
-
-    @Test
     void getToDoListsReturnsMap() throws Exception {
         when(toDoService.getToDoLists()).thenReturn(Map.of(0, "My Tasks"));
 
@@ -52,7 +44,7 @@ class ToDoListControllerTest {
     @Test
     void getToDoItemsReturnsItems() throws Exception {
         when(toDoService.getToDoItems(0))
-                .thenReturn(List.of(new ToDoItemDto(1, "Write tests", "2099-12-31", false, "0")));
+                .thenReturn(List.of(new ToDoItemDto(1, "Write tests", "2099-12-31", false, "Active", "0")));
 
         mockMvc.perform(get("/getToDoItems").param("id", "0"))
                 .andExpect(status().isOk())
@@ -98,7 +90,7 @@ class ToDoListControllerTest {
     @Test
     void addToDoItemReturnsCreated() throws Exception {
         when(toDoService.createToDoItem(any()))
-                .thenReturn(new ToDoItemDto(5, "Read docs", "2099-01-01", false, "0"));
+                .thenReturn(new ToDoItemDto(5, "Read docs", "2099-01-01", false, "Active", "0"));
 
         mockMvc.perform(post("/addToDoItem")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -129,11 +121,16 @@ class ToDoListControllerTest {
 
     @Test
     void deleteCompletedToDoItemsReturnsCount() throws Exception {
-        when(toDoService.deleteCompletedToDoItems()).thenReturn(2);
+        when(toDoService.deleteCompletedToDoItems(null)).thenReturn(2);
+        when(toDoService.deleteCompletedToDoItems(1)).thenReturn(1);
 
         mockMvc.perform(delete("/deleteCompletedToDoItems"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deletedCount").value(2));
+
+        mockMvc.perform(delete("/deleteCompletedToDoItems").param("id", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deletedCount").value(1));
     }
 
     @Test

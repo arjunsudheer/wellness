@@ -1,5 +1,6 @@
 package com.arjunsudheer.api;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -17,6 +18,9 @@ import com.arjunsudheer.api.dto.ToDoListDto;
 import com.arjunsudheer.api.dto.UpdateToDoItemRequest;
 import com.arjunsudheer.api.dto.UpdateToDoListRequest;
 
+/**
+ * Transactional business logic and input validation for to-do lists and items.
+ */
 @Service
 public class ToDoService {
 
@@ -24,15 +28,34 @@ public class ToDoService {
     private static final Set<String> VALID_STATUSES = Set.of("Active", "Completed", "Overdue");
 
     private final ToDoRepository repository;
+    private final Clock clock;
 
-    public ToDoService(ToDoRepository repository) {
+    /**
+     * Creates a new service backed by the given repository and timezone-aware clock.
+     *
+     * @param repository JDBC repository for persistence
+     * @param clock      clock used when transitioning tasks to {@code Overdue}
+     */
+    public ToDoService(ToDoRepository repository, Clock clock) {
         this.repository = repository;
+        this.clock = clock;
     }
 
+    /**
+     * Returns all to-do lists keyed by ID.
+     *
+     * @return map of list ID to list name
+     */
     public Map<Integer, String> getToDoLists() {
         return repository.findAllGroups();
     }
 
+    /**
+     * Returns items for a specific list, or all items when {@code groupId} is {@code null} or negative.
+     *
+     * @param groupId optional list ID filter
+     * @return list of matching to-do items
+     */
     public List<ToDoItemDto> getToDoItems(Integer groupId) {
         if (groupId == null || groupId < 0) {
             return repository.findAllItems();
@@ -40,6 +63,14 @@ public class ToDoService {
         return repository.findItemsByGroup(groupId);
     }
 
+    /**
+     * Creates a new to-do list, defaulting blank names to {@code "Untitled List"}.
+     *
+     * @param request list creation payload
+     * @return created list DTO
+     * @throws BadRequestException if {@code request} is {@code null}
+     * @throws ConflictException   if a list with the same name already exists
+     */
     @Transactional
     public ToDoListDto createToDoList(CreateToDoListRequest request) {
         if (request == null) {
@@ -56,6 +87,15 @@ public class ToDoService {
         }
     }
 
+    /**
+     * Renames a non-default to-do list.
+     *
+     * @param request list rename payload
+     * @return updated list DTO
+     * @throws BadRequestException if the ID/name is missing or targets the default list
+     * @throws NotFoundException   if the list does not exist
+     * @throws ConflictException   if another list already uses the new name
+     */
     @Transactional
     public ToDoListDto renameToDoList(UpdateToDoListRequest request) {
         if (request == null || request.id() == null) {
@@ -77,6 +117,13 @@ public class ToDoService {
         }
     }
 
+    /**
+     * Deletes a non-default to-do list and all items belonging to it.
+     *
+     * @param id list identifier
+     * @throws BadRequestException if {@code id} targets the default list
+     * @throws NotFoundException   if the list does not exist
+     */
     @Transactional
     public void deleteToDoList(int id) {
         if (id == DEFAULT_GROUP_ID) {
@@ -88,6 +135,15 @@ public class ToDoService {
         }
     }
 
+    /**
+     * Creates a new to-do item after validating its name, due date, owning list, and status.
+     *
+     * @param request item creation payload
+     * @return created item DTO
+     * @throws BadRequestException if required fields, date format, or status are invalid
+     * @throws NotFoundException   if the target list does not exist
+     * @throws ConflictException   if a task with the same name already exists
+     */
     @Transactional
     public ToDoItemDto createToDoItem(CreateToDoItemRequest request) {
         if (request == null) {
@@ -101,7 +157,11 @@ public class ToDoService {
         if (!repository.groupExists(request.belongsTo())) {
             throw new NotFoundException("To-Do Group not found.");
         }
-        String status = normalizeStatusForCreate(request.status());
+        // Treat omitted/blank status as "Active", but reject unrecognized explicit values
+        // rather than silently coercing typos.
+        String status = (request.status() == null || request.status().trim().isEmpty())
+                ? "Active"
+                : validateStatus(request.status());
 
         try {
             return repository.createItem(name, dueDate, status, request.belongsTo());
@@ -110,6 +170,15 @@ public class ToDoService {
         }
     }
 
+    /**
+     * Updates an existing to-do item's name, due date, and status atomically.
+     *
+     * @param request item update payload
+     * @return updated item DTO
+     * @throws BadRequestException if ID, name, date, or status are invalid
+     * @throws NotFoundException   if the item does not exist
+     * @throws ConflictException   if another task already uses the new name
+     */
     @Transactional
     public ToDoItemDto updateToDoItem(UpdateToDoItemRequest request) {
         if (request == null || request.id() == null) {
@@ -120,17 +189,29 @@ public class ToDoService {
         String status = validateStatus(request.status());
 
         try {
-            int updated = repository.updateItem(request.id(), name, dueDate, status);
-            if (updated == 0) {
-                throw new NotFoundException("To-Do List item not found.");
-            }
-            return repository.findItemById(request.id())
-                    .orElse(new ToDoItemDto(request.id(), name, dueDate.toString(), "Completed".equals(status), ""));
+            return repository.updateItem(request.id(), name, dueDate, status)
+                    .orElseThrow(() -> new NotFoundException("To-Do List item not found."));
         } catch (DuplicateKeyException ex) {
             throw new ConflictException("A task named '" + name + "' already exists.");
         }
     }
 
+    /**
+     * Transitions all past-due {@code Active} tasks to {@code Overdue} based on the injected clock.
+     *
+     * @return number of tasks updated
+     */
+    @Transactional
+    public int markOverdueTasks() {
+        return repository.markOverdueItems(LocalDate.now(clock));
+    }
+
+    /**
+     * Deletes a single to-do item by ID.
+     *
+     * @param id item identifier
+     * @throws NotFoundException if the item does not exist
+     */
     @Transactional
     public void deleteToDoItem(int id) {
         int deleted = repository.deleteItem(id);
@@ -139,11 +220,22 @@ public class ToDoService {
         }
     }
 
+    /**
+     * Deletes completed items within a single list, or across all lists when {@code groupId} is {@code null}.
+     *
+     * @param groupId optional owning list ID
+     * @return number of completed items deleted
+     * @throws NotFoundException if an explicit {@code groupId} does not exist
+     */
     @Transactional
-    public int deleteCompletedToDoItems() {
-        return repository.deleteCompletedItems();
+    public int deleteCompletedToDoItems(Integer groupId) {
+        if (groupId != null && !repository.groupExists(groupId)) {
+            throw new NotFoundException("To-Do Group not found.");
+        }
+        return repository.deleteCompletedItems(groupId);
     }
 
+    // Trims accepted values so leading/trailing whitespace cannot create near-duplicate DB entries.
     private static String requireNonBlank(String value, String message) {
         if (value == null || value.trim().isEmpty()) {
             throw new BadRequestException(message);
@@ -151,6 +243,7 @@ public class ToDoService {
         return value.trim();
     }
 
+    // Parse strictly as ISO-8601 YYYY-MM-DD so client/DB dates stay timezone-independent.
     private static LocalDate parseDate(String dueDate) {
         if (dueDate == null || dueDate.trim().isEmpty()) {
             throw new BadRequestException("Due date is required.");
@@ -162,14 +255,7 @@ public class ToDoService {
         }
     }
 
-    private static String normalizeStatusForCreate(String status) {
-        if (status == null || status.trim().isEmpty()) {
-            return "Active";
-        }
-        String trimmed = status.trim();
-        return VALID_STATUSES.contains(trimmed) ? trimmed : "Active";
-    }
-
+    // Matches the PostgreSQL CHECK constraint on ToDoLists.status to return 400 instead of 500.
     private static String validateStatus(String status) {
         if (status == null || !VALID_STATUSES.contains(status.trim())) {
             throw new BadRequestException("Invalid status value.");

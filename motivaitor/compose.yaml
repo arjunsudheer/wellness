@@ -32,6 +32,10 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       APP_AGENT_ENABLED: ${APP_AGENT_ENABLED:-true}
       AGENT_BASE_URL: http://agent:8082
+      APP_CHECKIN_CRON: ${APP_CHECKIN_CRON:-0 0 17 * * *}
+      APP_CHECKIN_ZONE: ${APP_CHECKIN_ZONE:-America/Los_Angeles}
+      APP_CHECKIN_HOUR: ${APP_CHECKIN_HOUR:-17}
+      APP_STATUS_REFRESH_CRON: ${APP_STATUS_REFRESH_CRON:-0 0 0 * * *}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     ports:
       - "${API_PORT:-8080}:8080"
@@ -65,9 +69,7 @@ services:
       LLAMA_CPP_BASE_URL: http://llama-cpp:8081
       LLAMA_CPP_API_KEY: ${LLAMA_CPP_API_KEY:-not-required}
       EMBABEL_CUSTOM_MODELS: ${EMBABEL_CUSTOM_MODELS:-gemma-4-e2b-it}
-      APP_CHECKIN_CRON: ${APP_CHECKIN_CRON:-0 0 17 * * *}
       APP_CHECKIN_ZONE: ${APP_CHECKIN_ZONE:-America/Los_Angeles}
-      APP_CHECKIN_HOUR: ${APP_CHECKIN_HOUR:-17}
     volumes:
       - ./app/agent/src:/app/src
       - ./app/agent/pom.xml:/app/pom.xml
