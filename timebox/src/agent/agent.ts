@@ -8,23 +8,21 @@ import {
 	type BaseMessage,
 } from 'langchain';
 import type {BaseChatModel} from '@langchain/core/language_models/chat_models';
-import {failure, success, type Result} from '../core/result.js';
-import {
-	createLlamaCppModel,
-	resolveLlamaServerConfig,
-	type LlamaServerConfig,
-} from './model.js';
-import {createWorkflowTools, type WorkflowAgentHost} from './tools.js';
+import type {Result} from '../core/index.js';
+import {createLlamaCppModel} from './llama-server.js';
+import {resolveLlamaServerConfig, type LlamaServerConfig} from './model.js';
+import {createWorkflowTools, type WorkflowAgentCore} from './tools.js';
 
 /**
 Default system prompt guiding the Timebox ReAct agent.
 */
 export const TIMEBOX_SYSTEM_PROMPT = [
 	'You are the Timebox assistant inside a terminal workflow timer app.',
-	'Use the provided tools to inspect workflow status, show workflow details, create or delete workflows, start or stop a workflow, mark completion status, or turn timer alerts on or off.',
+	'Use the provided tools to create, show, delete, or run workflows, turn timer alerts on or off, or stop a running workflow.',
 	'Always use tool results rather than guessing workflow names, settings, or timer status.',
 	'Starting a workflow marks it complete for today automatically.',
-	'There is no edit tool or add-time tool: to edit a workflow, tell the user to edit its JSON file in ~/.timebox/workflows/<name>.json (or $TIMEBOX_DATA_DIR/<name>.json).',
+	'Workflow store commands (create, show, delete) cannot run while a workflow timer is active; alerts can be toggled anytime.',
+	'There is no edit tool or quit tool: to edit a workflow, tell the user to edit its JSON file in ~/.timebox/workflows/<name>.json (or $TIMEBOX_DATA_DIR/<name>.json).',
 	'Workflow names are normalized to lowercase with hyphens; when creating a workflow, ask briefly if the name or duration in minutes is missing.',
 	'Keep responses concise and plain text for a terminal UI.',
 ].join('\n');
@@ -35,7 +33,7 @@ const DEFAULT_MAX_HISTORY_TOKENS = 4000;
 export type TimeboxAgentTools = ReturnType<typeof createWorkflowTools>;
 
 export type TimeboxAgentOptions = {
-	host?: WorkflowAgentHost;
+	core?: WorkflowAgentCore;
 	tools?: TimeboxAgentTools;
 	model?: BaseChatModel;
 	modelConfig?: Partial<LlamaServerConfig>;
@@ -46,20 +44,19 @@ export type TimeboxAgentOptions = {
 
 export type TimeboxAgent = {
 	/**
-	Sends one user message through the ReAct agent and returns the assistant's reply.
+	Sends one user message through the agent and returns the assistant's reply or an error message.
 	*/
-	send: (message: string) => Promise<Result<string>>;
+	promptAgent: (message: string) => Promise<Result<string>>;
 	/**
-	Releases underlying resources (such as a sandbox container process).
+	Releases underlying resources (such as the Docker sandbox container and managed llama.cpp server).
 	*/
-	dispose?: () => void;
+	dispose: () => void;
 };
 
 /**
- Builds an official LangChain JS ReAct agent (`createAgent`) wired to Timebox's workflow tools
- and backed by Gemma 4 E2B served over `llama.cpp` by default.
- @param options Host callbacks (or proxy tools for the sandbox worker), optional injected model, and overrides.
- @returns Stateful conversational agent wrapper safe to call from the TUI or sandbox worker.
+ Builds a LangChain JS ReAct agent wired to Timebox's 6 workflow tools.
+ @param options Workflow core or proxy tools, optional injected chat model, and tuning overrides.
+ @returns Stateful agent exposing `promptAgent()` and `dispose()`.
  */
 export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 	const modelConfig = {
@@ -69,9 +66,9 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 	const model = options.model ?? createLlamaCppModel(modelConfig);
 	const tools =
 		options.tools ??
-		(options.host ? createWorkflowTools(options.host) : undefined);
+		(options.core ? createWorkflowTools(options.core) : undefined);
 	if (!tools) {
-		throw new Error('createTimeboxAgent requires either `host` or `tools`.');
+		throw new Error('createTimeboxAgent requires either `core` or `tools`.');
 	}
 
 	const maxCalls =
@@ -100,10 +97,10 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 	let history: BaseMessage[] = [];
 
 	return {
-		async send(message: string): Promise<Result<string>> {
+		async promptAgent(message: string): Promise<Result<string>> {
 			const trimmed = message.trim();
 			if (trimmed.length === 0) {
-				return failure('Message cannot be empty.');
+				return {ok: false, message: 'Message cannot be empty.'};
 			}
 
 			try {
@@ -117,12 +114,19 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 					startOn: 'human',
 				});
 				const reply = extractFinalReply(result.messages);
-				return success(reply.length > 0 ? reply : 'Done.');
+				return {ok: true, value: reply.length > 0 ? reply : 'Done.'};
 			} catch (error) {
-				return failure(
-					formatAgentError(error, hasLlamaConfig ? modelConfig : undefined),
-				);
+				return {
+					ok: false,
+					message: formatAgentError(
+						error,
+						hasLlamaConfig ? modelConfig : undefined,
+					),
+				};
 			}
+		},
+		dispose(): void {
+			history = [];
 		},
 	};
 }

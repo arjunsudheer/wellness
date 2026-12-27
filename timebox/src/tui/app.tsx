@@ -1,32 +1,31 @@
 import process from 'node:process';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, useApp, useInput, useWindowSize} from 'ink';
-import {defaultWorkflowsDirectory, WorkflowStore} from '../core/index.js';
+import {createTimeboxAgentSession} from '../agent/index.js';
+import {createTimeboxCore, type RunnerStatus} from '../core/index.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
-import {InputBox} from './input-box.js';
-import {MessageBox, type Message} from './message-box.js';
-import {StatusBar} from './status-bar.js';
-import {useAgentSession} from './use-agent-session.js';
-import {useWorkflowState} from './use-workflow-state.js';
 import {
 	applyCreatePromptAnswer,
 	CREATE_PROMPTS,
 	createInitialCreateSession,
 	createSessionToInput,
 	type CreateSession,
-} from './workflow-prompts.js';
+} from './create-prompts.js';
+import {InputBox} from './input-box.js';
+import {MessageBox, type Message} from './message-box.js';
+import {remainingWholeMinutes, StatusBar} from './status-bar.js';
+
+const INITIAL_STATUS: RunnerStatus = {
+	workflow: '',
+	remainingSeconds: 0,
+	alertsEnabled: true,
+	running: false,
+};
 
 /**
- Renders the full-screen Timebox interface and dispatches interactive commands.
- 
- Layout (top to bottom inside a fixed terminal-sized column):
- - `MessageBox`: flexible transcript viewport + 1-col scrollbar + 1-row divider (5 rows reserved below/within chrome)
- - `StatusBar`: 1-row readout for workflow, agent, timer, and alert state
- - `InputBox`: 3-row rounded-border command field
- 
- Keyboard input is split across three non-overlapping `useInput` handlers:
- `App` handles `Ctrl+C`, `MessageBox` handles scroll keys, and `InputBox` handles text entry.
- @returns The Ink layout containing the transcript, status bar, and command field.
+ Renders the full-screen Timebox interface and routes input to `core/` (slash commands)
+ or `agent/` (plaintext messages).
+ Polls `core/` for timer updates only while a workflow is running.
  */
 export default function App() {
 	const {exit} = useApp();
@@ -35,21 +34,34 @@ export default function App() {
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [activeCreateSession, setActiveCreateSession] =
 		useState<CreateSession>();
+	const [agentBusy, setAgentBusy] = useState(false);
+	const [status, setStatus] = useState<RunnerStatus>(INITIAL_STATUS);
 	const nextIdRef = useRef(1);
 	const mountedRef = useRef(true);
-	// Created at the root so the status loader, workflow runner, agent host, and slash commands share one store instance.
-	const store = useMemo(
-		() => new WorkflowStore(defaultWorkflowsDirectory()),
-		[],
+	const onEventRef = useRef<(message: string) => void>(() => {
+		// Assigned after message helpers are initialized.
+	});
+
+	const {store, runner} = useMemo(() => createTimeboxCore(), []);
+	const agent = useMemo(
+		() => createTimeboxAgentSession({store, runner}),
+		[store, runner],
 	);
 
-	// Guards async callbacks (store reads, timer completion, agent replies) from updating state after unmount.
+	// Track mount lifetime and wire clean teardown on unmount / quit.
 	useEffect(() => {
 		mountedRef.current = true;
+		runner.bindEventHandler(message => {
+			onEventRef.current(message);
+		});
+		runner.bindQuitHandler(() => {
+			agent.dispose();
+		});
 		return () => {
 			mountedRef.current = false;
+			runner.quit();
 		};
-	}, []);
+	}, [runner, agent]);
 
 	// Enable xterm alternate scroll mode so mouse-wheel events arrive as Up/Down arrows in the alternate screen.
 	useEffect(() => {
@@ -62,6 +74,39 @@ export default function App() {
 			process.stdout.write('\u{1B}[?1007l');
 		};
 	}, []);
+
+	const syncStatus = useCallback(() => {
+		if (!mountedRef.current) {
+			return;
+		}
+
+		const next = runner.getStatus();
+		setStatus(previous => {
+			if (
+				previous.running === next.running &&
+				previous.workflow === next.workflow &&
+				previous.alertsEnabled === next.alertsEnabled &&
+				remainingWholeMinutes(previous.remainingSeconds) ===
+					remainingWholeMinutes(next.remainingSeconds)
+			) {
+				return previous;
+			}
+
+			return next;
+		});
+	}, [runner]);
+
+	// Poll `core/` only while a workflow is running to avoid wasting CPU cycles when idle.
+	useEffect(() => {
+		if (!status.running) {
+			return;
+		}
+
+		const timer = setInterval(syncStatus, 1000);
+		return () => {
+			clearInterval(timer);
+		};
+	}, [status.running, syncStatus]);
 
 	const addMessage = useCallback(
 		(
@@ -85,12 +130,14 @@ export default function App() {
 		},
 		[],
 	);
+
 	const respond = useCallback(
 		(text: string, boldLineNumbers?: ReadonlySet<number>) => {
 			addMessage('timebox', text, boldLineNumbers);
 		},
 		[addMessage],
 	);
+
 	const respondAgent = useCallback(
 		(text: string) => {
 			addMessage('agent', text);
@@ -98,7 +145,6 @@ export default function App() {
 		[addMessage],
 	);
 
-	// Append the status summary without clearing prior transcript messages or active input drafts.
 	const appendStatusMessage = useCallback(
 		async (prefix?: string) => {
 			const statusMessage = await loadStatusMessage(store);
@@ -128,30 +174,18 @@ export default function App() {
 		[store],
 	);
 
-	// `useWorkflowState` owns the timer and runner; callbacks append alerts and status updates to the transcript.
-	const {
-		timerSnapshot,
-		startWorkflow,
-		setAlertsEnabled,
-		stopWorkflow,
-		getTimerSnapshot,
-	} = useWorkflowState({
-		store,
-		onAlert: respond,
-		onWorkflowEnded: async message => appendStatusMessage(message),
-	});
-
-	// `useAgentSession` manages the local `llama serve` process and sandboxed Docker agent worker.
-	const {agentBusy, sendMessage} = useAgentSession({
-		host: {
-			store,
-			startWorkflow,
-			setAlertsEnabled,
-			stopWorkflow,
-			getTimerSnapshot,
-		},
-		onMessage: respondAgent,
-	});
+	// Connect runner announcements (thresholds, completion, stop, launch errors) to the transcript and status bar.
+	useEffect(() => {
+		onEventRef.current = message => {
+			const wasEnded = !runner.getStatus().running;
+			syncStatus();
+			if (wasEnded) {
+				void appendStatusMessage(message);
+			} else {
+				respond(message);
+			}
+		};
+	}, [runner, syncStatus, appendStatusMessage, respond]);
 
 	// Populate the initial status message once on mount.
 	useEffect(() => {
@@ -199,13 +233,8 @@ export default function App() {
 			updated.value.name !== undefined &&
 			updated.value.name !== ''
 		) {
-			const existing = await store.exists(updated.value.name);
-			if (!existing.ok) {
-				respond(existing.message);
-				return;
-			}
-
-			if (existing.value) {
+			const existing = await store.show(updated.value.name);
+			if (existing.ok) {
 				respond(
 					`Invalid workflow name: Workflow '${updated.value.name}' already exists. Try again.`,
 				);
@@ -250,27 +279,40 @@ export default function App() {
 		addMessage('you', command);
 
 		if (!command.startsWith('/')) {
-			await sendMessage(command);
+			setAgentBusy(true);
+			try {
+				const result = await agent.promptAgent(command);
+				respondAgent(result.ok ? result.value : result.message);
+			} finally {
+				if (mountedRef.current) {
+					setAgentBusy(false);
+				}
+
+				syncStatus();
+			}
+
 			return;
 		}
 
 		await handleSlashCommand(command, {
 			store,
+			runner,
 			respond,
 			startCreate() {
 				setActiveCreateSession(createInitialCreateSession());
 			},
-			startWorkflow,
-			setAlertsEnabled,
-			stopWorkflow,
 			exit,
 		});
+		syncStatus();
 	};
 
 	useInput((character, key) => {
-		if (character === 'c' && key.ctrl) {
-			exit();
+		if (!(character === 'c' && key.ctrl)) {
+			return;
 		}
+
+		runner.quit();
+		exit();
 	});
 
 	// Reserve 5 rows for fixed chrome: 1-row divider + 1-row status bar + 3-row bordered input box.
@@ -283,14 +325,13 @@ export default function App() {
 
 	return (
 		<Box flexDirection="column" width={size.columns} height={size.rows}>
-			{/* Transcript viewport fills remaining height; scrollbar and divider live inside MessageBox. */}
 			<MessageBox
 				messages={messages}
 				columns={size.columns}
 				viewportHeight={viewportHeight}
 				allowHomeEndScroll={input === ''}
 			/>
-			<StatusBar agentBusy={agentBusy} timerSnapshot={timerSnapshot} />
+			<StatusBar agentBusy={agentBusy} status={status} />
 			<InputBox
 				value={input}
 				placeholder={placeholder}

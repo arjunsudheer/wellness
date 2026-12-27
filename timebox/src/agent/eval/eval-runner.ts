@@ -2,8 +2,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {BaseChatModel} from '@langchain/core/language_models/chat_models';
-import {failure, success} from '../../core/result.js';
-import {WorkflowStore, type TimerSnapshot} from '../../core/index.js';
+import {createTimeboxCore} from '../../core/index.js';
 import {createTimeboxAgent} from '../agent.js';
 import type {LlamaServerConfig} from '../model.js';
 
@@ -35,62 +34,24 @@ export type RunTimeboxEvalOptions = {
  Runs an end-to-end eval against `createTimeboxAgent` using an isolated temporary workflow store.
  Creates one dummy workflow (`eval-focus`), inspects status, runs it, toggles alerts, stops it,
  and deletes it so no workflow files are left behind.
- @param options Optional model override (e.g. `FakeToolCallingModel` for deterministic tests) or `llama serve` config.
+ @param options Optional model override (for example, a scripted test model) or `llama serve` config.
  @returns Per-step results and overall pass count.
  */
 export async function runTimeboxEval(
 	options: RunTimeboxEvalOptions = {},
 ): Promise<EvalSummary> {
 	const directory = await mkdtemp(path.join(os.tmpdir(), 'timebox-eval-'));
-	const store = new WorkflowStore(directory);
-	const snapshot: TimerSnapshot = {
-		workflow: '',
-		remainingSeconds: 0,
-		alertsEnabled: true,
-		running: false,
-	};
+	const {store, runner} = createTimeboxCore(directory, {
+		executeAction: async () => ({ok: true, value: undefined}),
+		speak() {
+			// Suppress audible TTS during eval runs.
+		},
+	});
 
 	const agent = createTimeboxAgent({
 		...(options.model && {model: options.model}),
 		...(options.modelConfig && {modelConfig: options.modelConfig}),
-		host: {
-			store,
-			async startWorkflow(name) {
-				if (snapshot.running) {
-					return failure('A workflow is already running.');
-				}
-
-				const found = await store.read(name);
-				if (!found.ok) {
-					return found;
-				}
-
-				const marked = await store.setRunStatus(found.value.name, true);
-				if (!marked.ok) {
-					return marked;
-				}
-
-				snapshot.workflow = marked.value.name;
-				snapshot.remainingSeconds = marked.value.duration_minutes * 60;
-				snapshot.running = true;
-				return success(marked.value);
-			},
-			setAlertsEnabled(enabled) {
-				snapshot.alertsEnabled = enabled;
-				return {...snapshot};
-			},
-			stopWorkflow() {
-				if (!snapshot.running) {
-					return failure('No workflow is running.');
-				}
-
-				snapshot.workflow = '';
-				snapshot.remainingSeconds = 0;
-				snapshot.running = false;
-				return success({...snapshot});
-			},
-			getTimerSnapshot: () => ({...snapshot}),
-		},
+		core: {store, runner},
 	});
 
 	const results: EvalStepResult[] = [];
@@ -101,7 +62,7 @@ export async function runTimeboxEval(
 		verify: (reply: string) => Promise<string | undefined>,
 	) => {
 		const start = Date.now();
-		const response = await agent.send(prompt);
+		const response = await agent.promptAgent(prompt);
 		const durationMs = Date.now() - start;
 		if (!response.ok) {
 			results.push({
@@ -129,24 +90,29 @@ export async function runTimeboxEval(
 			'create_workflow',
 			`Create a workflow named ${EVAL_WORKFLOW_NAME} for 25 minutes with app notes and web URL https://example.com.`,
 			async () => {
-				const found = await store.read(EVAL_WORKFLOW_NAME);
+				const found = await store.show(EVAL_WORKFLOW_NAME);
 				if (!found.ok) {
 					return `Workflow was not created: ${found.message}`;
 				}
 
-				if (found.value.duration_minutes !== 25) {
-					return `Expected duration 25, got ${found.value.duration_minutes}.`;
+				const workflow = found.value[0];
+				if (!workflow) {
+					return 'Workflow was not created.';
 				}
 
-				if (!found.value.apps.includes('notes')) {
-					return `Expected app 'notes', got ${JSON.stringify(found.value.apps)}.`;
+				if (workflow.duration_minutes !== 25) {
+					return `Expected duration 25, got ${workflow.duration_minutes}.`;
 				}
 
-				if (!found.value.web_urls.includes('https://example.com')) {
-					return `Expected URL 'https://example.com', got ${JSON.stringify(found.value.web_urls)}.`;
+				if (!workflow.apps.includes('notes')) {
+					return `Expected app 'notes', got ${JSON.stringify(workflow.apps)}.`;
 				}
 
-				if (found.value.is_run) {
+				if (!workflow.web_urls.includes('https://example.com')) {
+					return `Expected URL 'https://example.com', got ${JSON.stringify(workflow.web_urls)}.`;
+				}
+
+				if (workflow.is_run) {
 					return 'Newly created workflow should start with is_run=false.';
 				}
 
@@ -167,20 +133,12 @@ export async function runTimeboxEval(
 			'run_and_alerts_off',
 			`Start the ${EVAL_WORKFLOW_NAME} workflow and turn timer alerts off.`,
 			async () => {
-				const found = await store.read(EVAL_WORKFLOW_NAME);
-				if (!found.ok) {
-					return found.message;
+				const status = runner.getStatus();
+				if (!status.running || status.workflow !== EVAL_WORKFLOW_NAME) {
+					return `Expected timer running for '${EVAL_WORKFLOW_NAME}', got ${JSON.stringify(status)}.`;
 				}
 
-				if (!found.value.is_run) {
-					return 'Starting a workflow should mark is_run=true.';
-				}
-
-				if (!snapshot.running || snapshot.workflow !== EVAL_WORKFLOW_NAME) {
-					return `Expected timer running for '${EVAL_WORKFLOW_NAME}', got ${JSON.stringify(snapshot)}.`;
-				}
-
-				if (snapshot.alertsEnabled) {
+				if (status.alertsEnabled) {
 					return 'Expected timer alerts to be off (alertsEnabled=false).';
 				}
 
@@ -192,20 +150,21 @@ export async function runTimeboxEval(
 			'alerts_on_and_stop',
 			'Turn timer alerts back on and stop the running workflow.',
 			async () => {
-				if (!snapshot.alertsEnabled) {
+				const status = runner.getStatus();
+				if (!status.alertsEnabled) {
 					return 'Expected timer alerts to be on (alertsEnabled=true).';
 				}
 
-				if (snapshot.running) {
+				if (status.running) {
 					return 'Expected the running workflow timer to be stopped.';
 				}
 
-				const found = await store.read(EVAL_WORKFLOW_NAME);
+				const found = await store.show(EVAL_WORKFLOW_NAME);
 				if (!found.ok) {
 					return found.message;
 				}
 
-				if (!found.value.is_run) {
+				if (!found.value[0]?.is_run) {
 					return 'Stopped workflow should remain marked complete (is_run=true).';
 				}
 
@@ -217,20 +176,21 @@ export async function runTimeboxEval(
 			'delete_workflow',
 			`Delete the ${EVAL_WORKFLOW_NAME} workflow.`,
 			async () => {
-				const remaining = await store.listNames();
+				const remaining = await store.show();
 				if (!remaining.ok) {
 					return remaining.message;
 				}
 
 				if (remaining.value.length > 0) {
-					return `Expected no workflows left after deletion, found: ${remaining.value.join(', ')}.`;
+					return `Expected no workflows left after deletion, found: ${remaining.value.map(item => item.name).join(', ')}.`;
 				}
 
 				return undefined;
 			},
 		);
 	} finally {
-		agent.dispose?.();
+		runner.quit();
+		agent.dispose();
 		await rm(directory, {recursive: true, force: true});
 	}
 

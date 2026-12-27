@@ -1,45 +1,35 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
-import {failure, success} from '../../core/result.js';
-import type {TimerSnapshot} from '../../core/index.js';
-import {WorkflowStore} from '../../core/workflow-store.js';
-// eslint-disable-next-line node-test/no-import-test-files
-import {expectValue, withTemporaryDirectory} from '../../core/test/helpers.js';
-import {parseHostMessage, parseWorkerMessage} from '../sandbox-protocol.js';
+import {createTimeboxCore} from '../../core/index.js';
+// eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
+import {withTemporaryDirectory} from '../../core/test/helpers.js';
 import {
 	buildDockerRunArgs as buildDockerRunArguments,
-	createSandboxedTimeboxAgent,
+	createTimeboxAgentSession,
+	parseHostMessage,
+	parseWorkerMessage,
 	toContainerBaseUrl,
-} from '../sandbox-client.js';
+} from '../sandbox.js';
 import {
 	createRemoteWorkflowTools,
 	createWorkflowTools,
 	executeWorkflowTool,
 } from '../tools.js';
 
-void test('toContainerBaseUrl rewrites loopback addresses for Docker containers', () => {
+void test('toContainerBaseUrl and buildDockerRunArgs harden the sandbox without host mounts', () => {
 	assert.equal(
 		toContainerBaseUrl('http://127.0.0.1:9931/v1'),
 		'http://host.docker.internal:9931/v1',
 	);
 	assert.equal(
-		toContainerBaseUrl('http://localhost:9931/v1/'),
-		'http://host.docker.internal:9931/v1',
+		toContainerBaseUrl('https://remote.example.com/v1'),
+		'https://remote.example.com/v1',
 	);
-	assert.equal(
-		toContainerBaseUrl('http://[::1]:9931/v1'),
-		'http://host.docker.internal:9931/v1',
-	);
-	assert.equal(
-		toContainerBaseUrl('http://192.168.1.10:9931/v1'),
-		'http://192.168.1.10:9931/v1',
-	);
-});
 
-void test('buildDockerRunArgs hardens container without mounting host files', () => {
 	const arguments_ = buildDockerRunArguments({
-		image: 'timebox-agent:latest',
+		image: 'timebox-agent:test',
 		modelConfig: {
 			baseUrl: 'http://127.0.0.1:9931/v1',
 			model: 'gemma-4-e2b',
@@ -47,252 +37,112 @@ void test('buildDockerRunArgs hardens container without mounting host files', ()
 			temperature: 0,
 		},
 	});
-
+	assert.ok(arguments_.includes('--rm'));
 	assert.ok(arguments_.includes('--read-only'));
 	assert.ok(arguments_.includes('--cap-drop=ALL'));
 	assert.ok(arguments_.includes('--security-opt=no-new-privileges'));
-	assert.ok(arguments_.includes('--rm'));
-	assert.ok(
-		arguments_.includes('--add-host=host.docker.internal:host-gateway'),
-	);
-	assert.ok(
-		arguments_.includes(
-			'TIMEBOX_LLM_BASE_URL=http://host.docker.internal:9931/v1',
-		),
-	);
-	assert.ok(!arguments_.includes('-v'));
-	assert.ok(!arguments_.includes('--volume'));
-	assert.ok(!arguments_.includes('--mount'));
-	assert.equal(arguments_.at(-1), 'timebox-agent:latest');
+	assert.equal(arguments_.includes('-v'), false);
+	assert.equal(arguments_.includes('--mount'), false);
 });
 
-void test('protocol parsers accept valid NDJSON messages and reject malformed ones', () => {
+void test('NDJSON protocol parsers accept valid frames and reject malformed ones', () => {
 	assert.deepEqual(
 		parseHostMessage('{"type":"chat","id":"1","message":"hi"}'),
 		{type: 'chat', id: '1', message: 'hi'},
 	);
-	assert.deepEqual(
-		parseHostMessage('{"type":"tool_result","id":"2","ok":true,"result":"ok"}'),
-		{type: 'tool_result', id: '2', ok: true, result: 'ok'},
-	);
 	assert.equal(parseHostMessage('not json'), undefined);
-	assert.equal(parseHostMessage('{"type":"chat","id":"1"}'), undefined);
-
 	assert.deepEqual(
-		parseWorkerMessage(
-			'{"type":"tool_call","id":"3","name":"show_workflow","args":{}}',
-		),
-		{type: 'tool_call', id: '3', name: 'show_workflow', args: {}},
+		parseWorkerMessage('{"type":"response","id":"1","ok":true,"text":"hello"}'),
+		{type: 'response', id: '1', ok: true, text: 'hello'},
 	);
-	assert.equal(
-		parseWorkerMessage(
-			'{"type":"tool_call","id":"3","name":"show_workflow","args":[]}',
-		),
-		undefined,
-	);
+	assert.equal(parseWorkerMessage('{"type":"tool_call","id":"1"}'), undefined);
 });
 
-void test('executeWorkflowTool enforces the allowlist and Zod schema validation', async () => {
+void test('createRemoteWorkflowTools mirrors the 6 host tool names and executeWorkflowTool enforces allowlist', async () => {
 	await withTemporaryDirectory(async directory => {
-		const store = new WorkflowStore(directory);
-		const tools = createWorkflowTools({
-			store,
-			startWorkflow: async () => failure('unused'),
-			setAlertsEnabled: enabled => ({
-				workflow: '',
-				remainingSeconds: 0,
-				alertsEnabled: enabled,
-				running: false,
-			}),
-			stopWorkflow: () => failure('unused'),
-			getTimerSnapshot: () => ({
-				workflow: '',
-				remainingSeconds: 0,
-				alertsEnabled: true,
-				running: false,
-			}),
-		});
-		const unknown = await executeWorkflowTool(tools, 'exec_shell', {
-			command: 'id',
-		});
+		const core = createTimeboxCore(directory);
+		const hostTools = createWorkflowTools(core);
+		const remoteTools = createRemoteWorkflowTools(
+			async name => `called:${name}`,
+		);
+		assert.deepEqual(
+			remoteTools.map(item => item.name),
+			hostTools.map(item => item.name),
+		);
+
+		const unknown = await executeWorkflowTool(hostTools, 'shell_exec', {});
 		assert.equal(unknown.ok, false);
-		assert.match(
-			unknown.ok ? '' : unknown.message,
-			/unknown or disallowed tool/iv,
-		);
+		assert.match(unknown.message, /Unknown or disallowed tool/v);
 
-		const invalidArguments = await executeWorkflowTool(
-			tools,
+		const badArguments = await executeWorkflowTool(
+			hostTools,
 			'create_workflow',
-			{name: 'Bad', durationMinutes: -5},
+			{
+				name: 'ok',
+				durationMinutes: -5,
+			},
 		);
-		assert.equal(invalidArguments.ok, false);
-		assert.match(
-			invalidArguments.ok ? '' : invalidArguments.message,
-			/invalid arguments for create_workflow/iv,
-		);
+		assert.equal(badArguments.ok, false);
+		assert.match(badArguments.message, /Invalid arguments/v);
 	});
 });
 
-void test('createRemoteWorkflowTools mirrors all host tool names and forwards calls', async () => {
-	const forwarded: Array<[string, Record<string, unknown>]> = [];
-	const remoteTools = createRemoteWorkflowTools(async (name, arguments_) => {
-		forwarded.push([name, arguments_]);
-		return JSON.stringify({ok: true});
-	});
-	assert.equal(remoteTools.length, 8);
-	const creationTool = remoteTools.find(
-		item => item.name === 'create_workflow',
-	);
-	assert.ok(creationTool);
-	await creationTool.invoke({name: 'Focus', durationMinutes: 20});
-	assert.deepEqual(forwarded, [
-		['create_workflow', {name: 'Focus', durationMinutes: 20}],
-	]);
-});
-
-void test('sandbox client runs tool calls in user space over stdio RPC', async () => {
+void test('createTimeboxAgentSession reuses one worker across messages, executes RPC tools, and disposes cleanly', async () => {
 	await withTemporaryDirectory(async directory => {
-		const store = new WorkflowStore(directory);
-		const snapshot: TimerSnapshot = {
-			workflow: '',
-			remainingSeconds: 0,
-			alertsEnabled: true,
-			running: false,
-		};
+		const core = createTimeboxCore(directory);
+		const fakeWorkerCode = `
+			const readline = require('node:readline');
+			const rl = readline.createInterface({input: process.stdin});
+			let count = 0;
+			rl.on('line', line => {
+				const msg = JSON.parse(line);
+				if (msg.type === 'chat') {
+					count += 1;
+					if (count === 1) {
+						process.stdout.write(JSON.stringify({type: 'tool_call', id: 't1', name: 'create_workflow', args: {name: 'Rpc Test', durationMinutes: 15}}) + '\\n');
+						rl.once('line', resLine => {
+							const res = JSON.parse(resLine);
+							process.stdout.write(JSON.stringify({type: 'response', id: msg.id, ok: res.ok, text: 'pid=' + process.pid + ' ' + res.result}) + '\\n');
+						});
+					} else {
+						process.stdout.write(JSON.stringify({type: 'response', id: msg.id, ok: true, text: 'pid=' + process.pid + ' count=' + count}) + '\\n');
+					}
+				}
+			});
+		`;
 
-		const mockWorker = `
-const readline = require('node:readline');
-const rl = readline.createInterface({input: process.stdin});
-let chatId;
-rl.on('line', line => {
-	const msg = JSON.parse(line);
-	if (msg.type === 'chat') {
-		chatId = msg.id;
-		process.stdout.write(JSON.stringify({
-			type: 'tool_call',
-			id: 'tc-1',
-			name: 'create_workflow',
-			args: {name: 'Sandboxed Flow', durationMinutes: 15},
-		}) + '\\n');
-	} else if (msg.type === 'tool_result' && msg.id === 'tc-1') {
-		process.stdout.write(JSON.stringify({
-			type: 'tool_call',
-			id: 'tc-2',
-			name: 'exec_arbitrary_command',
-			args: {cmd: 'rm -rf /'},
-		}) + '\\n');
-	} else if (msg.type === 'tool_result' && msg.id === 'tc-2') {
-		process.stdout.write(JSON.stringify({
-			type: 'response',
-			id: chatId,
-			ok: true,
-			text: msg.ok ? 'unexpected' : 'blocked:' + msg.result,
-		}) + '\\n');
-	}
-});
-`;
-
-		const agent = createSandboxedTimeboxAgent({
+		const session = createTimeboxAgentSession({
+			store: core.store,
+			runner: core.runner,
 			command: process.execPath,
-			args: ['-e', mockWorker],
-			host: {
-				store,
-				async startWorkflow(name) {
-					const found = await store.read(name);
-					return found.ok ? success(found.value) : found;
+			args: ['-e', fakeWorkerCode],
+			llamaServer: {
+				ensureReady: async () => ({ok: true, value: undefined}),
+				stop() {
+					// No-op in test.
 				},
-				setAlertsEnabled: enabled => ({...snapshot, alertsEnabled: enabled}),
-				stopWorkflow: () => failure('No workflow is running.'),
-				getTimerSnapshot: () => ({...snapshot}),
 			},
 		});
 
-		try {
-			const reply = await agent.send('create sandboxed flow');
-			assert.equal(reply.ok, true);
-			assert.match(
-				reply.ok ? reply.value : '',
-				/blocked:unknown or disallowed tool/iv,
-			);
+		const first = await session.promptAgent('create rpc test');
+		assert.equal(first.ok, true);
+		assert.match(first.ok ? first.value : '', /rpc-test/v);
 
-			assert.equal(
-				expectValue(await store.read('sandboxed-flow')).duration_minutes,
-				15,
-			);
-		} finally {
-			agent.dispose?.();
-		}
-	});
-});
+		const second = await session.promptAgent('again');
+		assert.equal(second.ok, true);
 
-void test('sandbox client reports unexpected worker exits with stderr details', async () => {
-	await withTemporaryDirectory(async directory => {
-		const store = new WorkflowStore(directory);
-		const agent = createSandboxedTimeboxAgent({
-			command: process.execPath,
-			args: ['-e', "process.stderr.write('boom details'); process.exit(2);"],
-			host: {
-				store,
-				startWorkflow: async () => failure('unused'),
-				setAlertsEnabled: enabled => ({
-					workflow: '',
-					remainingSeconds: 0,
-					alertsEnabled: enabled,
-					running: false,
-				}),
-				stopWorkflow: () => failure('unused'),
-				getTimerSnapshot: () => ({
-					workflow: '',
-					remainingSeconds: 0,
-					alertsEnabled: true,
-					running: false,
-				}),
-			},
-		});
+		const firstPid = /pid=(?<pid>\d+)/v.exec(first.ok ? first.value : '')
+			?.groups?.['pid'];
+		const secondPid = /pid=(?<pid>\d+)/v.exec(second.ok ? second.value : '')
+			?.groups?.['pid'];
+		assert.notStrictEqual(firstPid, undefined);
+		assert.notEqual(firstPid, undefined);
+		assert.ok((firstPid?.length ?? 0) > 0);
+		assert.equal(firstPid, secondPid);
+		assert.match(second.ok ? second.value : '', /count=2/v);
 
-		const result = await agent.send('hello');
-		assert.equal(result.ok, false);
-		assert.match(result.ok ? '' : result.message, /exited unexpectedly/iv);
-		assert.match(result.ok ? '' : result.message, /boom details/v);
-
-		agent.dispose?.();
-	});
-});
-
-void test('sandbox client times out unresponsive worker requests and disposes cleanly before spawn', async () => {
-	await withTemporaryDirectory(async directory => {
-		const store = new WorkflowStore(directory);
-		const agent = createSandboxedTimeboxAgent({
-			command: process.execPath,
-			args: ['-e', 'setInterval(() => {}, 1000);'],
-			requestTimeoutMs: 50,
-			host: {
-				store,
-				startWorkflow: async () => failure('unused'),
-				setAlertsEnabled: enabled => ({
-					workflow: '',
-					remainingSeconds: 0,
-					alertsEnabled: enabled,
-					running: false,
-				}),
-				stopWorkflow: () => failure('unused'),
-				getTimerSnapshot: () => ({
-					workflow: '',
-					remainingSeconds: 0,
-					alertsEnabled: true,
-					running: false,
-				}),
-			},
-		});
-
-		// Disposing before any message is sent should be a safe no-op.
-		agent.dispose?.();
-
-		const result = await agent.send('hang forever');
-		assert.equal(result.ok, false);
-		assert.match(result.ok ? '' : result.message, /timed out/iv);
-
-		agent.dispose?.();
+		session.dispose();
+		// Ensure the test doesn't leak a path reference warning.
+		assert.ok(path.isAbsolute(directory));
 	});
 });

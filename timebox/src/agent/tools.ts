@@ -1,25 +1,91 @@
 import {tool} from 'langchain';
-import {
-	errorMessage,
-	failure,
-	normalize,
-	success,
-	type Result,
-	type TimerSnapshot,
-	type Workflow,
-	type WorkflowStore,
-} from '../core/index.js';
-import {WORKFLOW_TOOL_DEFS, type WorkflowToolName} from './tool-definitions.js';
+import {z} from 'zod';
+import type {Result, WorkflowRunner, WorkflowStore} from '../core/index.js';
 
 /**
-Live workflow capabilities injected by the host (typically the Ink TUI).
+Shared LangChain tool metadata and Zod schemas used by both the host tool executor
+and the sandboxed Docker worker so tool contracts cannot drift apart.
 */
-export type WorkflowAgentHost = {
+export const WORKFLOW_TOOL_DEFS = {
+	/* eslint-disable @typescript-eslint/naming-convention -- Tool names match the external LangChain snake_case tool contract. */
+	create_workflow: {
+		name: 'create_workflow',
+		description:
+			'Create a new workflow with a name, duration in minutes, and optional apps, web URLs, and files.',
+		schema: z.object({
+			name: z
+				.string()
+				.describe('Workflow name (converted to lowercase hyphenated form).'),
+			durationMinutes: z
+				.number()
+				.int()
+				.positive()
+				.describe('Duration in whole positive minutes.'),
+			apps: z
+				.array(z.string())
+				.optional()
+				.describe('Applications to open when starting the workflow.'),
+			webUrls: z
+				.array(z.string())
+				.optional()
+				.describe('Web URLs to open when starting the workflow.'),
+			files: z
+				.array(z.string())
+				.optional()
+				.describe('File paths to open when starting the workflow.'),
+		}),
+	},
+	show_workflow: {
+		name: 'show_workflow',
+		description:
+			'Show one workflow by name, or all workflows grouped by complete vs. incomplete when name is omitted, plus active timer status.',
+		schema: z.object({
+			name: z
+				.string()
+				.optional()
+				.describe(
+					'Optional workflow name. Omit to show all workflows with completion status.',
+				),
+		}),
+	},
+	delete_workflow: {
+		name: 'delete_workflow',
+		description: 'Delete a saved workflow by name.',
+		schema: z.object({
+			name: z.string().describe('Name of the workflow to delete.'),
+		}),
+	},
+	run_workflow: {
+		name: 'run_workflow',
+		description:
+			'Mark a workflow complete for today, open its apps, web URLs, and files, and start its timer.',
+		schema: z.object({
+			name: z.string().describe('Name of the workflow to start.'),
+		}),
+	},
+	set_alerts: {
+		name: 'set_alerts',
+		description:
+			'Turn audible 5-minute, 1-minute, and completion workflow timer alerts on or off. Works anytime.',
+		schema: z.object({
+			enabled: z
+				.boolean()
+				.describe('True to turn audible alerts on; false to turn them off.'),
+		}),
+	},
+	stop_workflow: {
+		name: 'stop_workflow',
+		description: 'Stop the currently running workflow timer.',
+		schema: z.object({}),
+	},
+	/* eslint-enable @typescript-eslint/naming-convention */
+} as const;
+
+export type WorkflowToolName = keyof typeof WORKFLOW_TOOL_DEFS;
+
+export type WorkflowAgentCore = {
 	store: WorkflowStore;
-	startWorkflow: (name: string) => Promise<Result<Workflow>>;
-	setAlertsEnabled: (isEnabled: boolean) => TimerSnapshot;
-	stopWorkflow: () => Result<TimerSnapshot>;
-	getTimerSnapshot: () => TimerSnapshot;
+	runner: WorkflowRunner;
 };
 
 /**
@@ -30,57 +96,17 @@ function json(value: unknown): string {
 }
 
 /**
- Creates the full set of LangChain workflow tools matching the TUI's workflow actions.
+ Creates the 6 LangChain workflow tools wrapping `WorkflowStore` and `WorkflowRunner` directly.
  Tools return readable error messages instead of throwing so the ReAct loop can recover cleanly.
- @param host Live store, timer/launcher controls, and event sink shared with the TUI.
- @returns Array of LangChain tools to execute directly in user space or via the sandbox RPC host.
+ @param core Coupled `{store, runner}` instance used for direct execution.
+ @param core.store Workflow store used for `create`, `show`, and `delete`.
+ @param core.runner Workflow runner used for `run`, `setAlerts`, `stop`, and `getStatus`.
+ @returns Array of 6 LangChain workflow tools.
  */
-export function createWorkflowTools(host: WorkflowAgentHost) {
-	const workflowStatusTool = tool(async () => {
-		const workflows = await host.store.readAll();
-		if (!workflows.ok) {
-			return `Error reading workflow status: ${workflows.message}`;
-		}
-
-		const runToday = workflows.value
-			.filter(workflow => workflow.is_run)
-			.map(workflow => workflow.name);
-		const notRunYet = workflows.value
-			.filter(workflow => !workflow.is_run)
-			.map(workflow => workflow.name);
-		return json({
-			workflows: workflows.value,
-			runToday,
-			notRunYet,
-			activeTimer: host.getTimerSnapshot(),
-		});
-	}, WORKFLOW_TOOL_DEFS.get_workflow_status);
-
-	const showWorkflowTool = tool(async ({name}) => {
-		const trimmedName = name?.trim() ?? '';
-		if (trimmedName.length === 0) {
-			const workflows = await host.store.readAll();
-			if (!workflows.ok) {
-				return `Error reading workflows: ${workflows.message}`;
-			}
-
-			const runToday = workflows.value.filter(workflow => workflow.is_run);
-			const notRunYet = workflows.value.filter(workflow => !workflow.is_run);
-			return json({runToday, notRunYet});
-		}
-
-		const normalized = normalize(trimmedName);
-		if (!normalized.ok) {
-			return `Invalid workflow name: ${normalized.message}`;
-		}
-
-		const found = await host.store.read(normalized.value);
-		return found.ok ? json(found.value) : found.message;
-	}, WORKFLOW_TOOL_DEFS.show_workflow);
-
-	const workflowCreationTool = tool(
+export function createWorkflowTools({store, runner}: WorkflowAgentCore) {
+	const creationTool = tool(
 		async ({name, durationMinutes, apps = [], webUrls = [], files = []}) => {
-			const created = await host.store.create({
+			const created = await store.create({
 				name,
 				durationMinutes,
 				apps,
@@ -97,59 +123,54 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 		WORKFLOW_TOOL_DEFS.create_workflow,
 	);
 
-	const workflowDeletionTool = tool(async ({name}) => {
-		const normalized = normalize(name);
-		if (!normalized.ok) {
-			return `Invalid workflow name: ${normalized.message}`;
+	const showWorkflowTool = tool(async ({name}) => {
+		const activeTimer = runner.getStatus();
+		const found = await store.show(name);
+		if (!found.ok) {
+			return activeTimer.running
+				? json({message: found.message, activeTimer})
+				: found.message;
 		}
 
-		const deleted = await host.store.delete(normalized.value);
+		if (name !== undefined && name.trim() !== '') {
+			return json({workflow: found.value[0], activeTimer});
+		}
+
+		const runToday = found.value.filter(workflow => workflow.is_run);
+		const notRunYet = found.value.filter(workflow => !workflow.is_run);
+		return json({runToday, notRunYet, activeTimer});
+	}, WORKFLOW_TOOL_DEFS.show_workflow);
+
+	const deletionTool = tool(async ({name}) => {
+		const deleted = await store.delete(name);
 		return deleted.ok
-			? json({message: `Deleted workflow ${normalized.value}.`})
+			? json({message: `Deleted workflow ${deleted.value}.`})
 			: `Could not delete workflow: ${deleted.message}`;
 	}, WORKFLOW_TOOL_DEFS.delete_workflow);
 
-	const workflowRunStatusTool = tool(async ({name, isRun}) => {
-		const normalized = normalize(name);
-		if (!normalized.ok) {
-			return `Invalid workflow name: ${normalized.message}`;
-		}
-
-		const updated = await host.store.setRunStatus(normalized.value, isRun);
-		return updated.ok
-			? json({
-					message: `Marked ${updated.value.name} as ${isRun ? 'complete' : 'not run'} for today.`,
-					workflow: updated.value,
-				})
-			: `Could not update run status: ${updated.message}`;
-	}, WORKFLOW_TOOL_DEFS.set_workflow_run_status);
-
 	const runWorkflowTool = tool(async ({name}) => {
-		const normalized = normalize(name);
-		if (!normalized.ok) {
-			return `Invalid workflow name: ${normalized.message}`;
-		}
-
-		const started = await host.startWorkflow(normalized.value);
+		const started = await runner.run(name);
 		return started.ok
 			? json({
 					message: `Started workflow ${started.value.name} for ${started.value.duration_minutes} minutes and marked it complete for today.`,
 					workflow: started.value,
-					activeTimer: host.getTimerSnapshot(),
+					activeTimer: runner.getStatus(),
 				})
 			: `Could not start workflow: ${started.message}`;
 	}, WORKFLOW_TOOL_DEFS.run_workflow);
 
-	const timerAlertsTool = tool(async ({enabled}) => {
-		const snapshot = host.setAlertsEnabled(enabled);
-		return json({
-			message: `Timer reminders turned ${enabled ? 'on' : 'off'}.`,
-			activeTimer: snapshot,
-		});
-	}, WORKFLOW_TOOL_DEFS.set_timer_alerts);
+	const alertsTool = tool(async ({enabled}) => {
+		const updated = runner.setAlerts(enabled);
+		return updated.ok
+			? json({
+					message: `Timer reminders turned ${enabled ? 'on' : 'off'}.`,
+					activeTimer: updated.value,
+				})
+			: `Could not update alerts: ${updated.message}`;
+	}, WORKFLOW_TOOL_DEFS.set_alerts);
 
 	const stopWorkflowTool = tool(async () => {
-		const stopped = host.stopWorkflow();
+		const stopped = runner.stop();
 		return stopped.ok
 			? json({
 					message: 'Stopped the current workflow.',
@@ -159,72 +180,47 @@ export function createWorkflowTools(host: WorkflowAgentHost) {
 	}, WORKFLOW_TOOL_DEFS.stop_workflow);
 
 	return [
-		workflowStatusTool,
+		creationTool,
 		showWorkflowTool,
-		workflowCreationTool,
-		workflowDeletionTool,
-		workflowRunStatusTool,
+		deletionTool,
 		runWorkflowTool,
-		timerAlertsTool,
+		alertsTool,
 		stopWorkflowTool,
 	];
 }
 
 /**
  Builds proxy LangChain tools for the sandboxed worker that forward every invocation
- to the trusted host process instead of accessing local files or processes.
- @param callRemote Async RPC callback sending `(toolName, args)` over stdio to the host.
- @returns Array of LangChain proxy tools sharing the exact schemas of `createWorkflowTools`.
+ back to the trusted host process instead of accessing local files or processes.
+ @param callRemote Async callback that forwards `(name, args)` over stdio RPC to the host.
+ @returns Array of 6 proxy tools matching `createWorkflowTools`.
  */
 export function createRemoteWorkflowTools(
 	callRemote: (
 		name: WorkflowToolName,
 		arguments_: Record<string, unknown>,
 	) => Promise<string>,
-) {
-	return [
+): ReturnType<typeof createWorkflowTools> {
+	return Object.values(WORKFLOW_TOOL_DEFS).map(definition =>
 		tool(
-			async arguments_ => callRemote('get_workflow_status', arguments_),
-			WORKFLOW_TOOL_DEFS.get_workflow_status,
+			async (arguments_: Record<string, unknown>) =>
+				callRemote(definition.name, arguments_),
+			definition as {
+				name: WorkflowToolName;
+				description: string;
+				schema: z.ZodType;
+			},
 		),
-		tool(
-			async arguments_ => callRemote('show_workflow', arguments_),
-			WORKFLOW_TOOL_DEFS.show_workflow,
-		),
-		tool(
-			async arguments_ => callRemote('create_workflow', arguments_),
-			WORKFLOW_TOOL_DEFS.create_workflow,
-		),
-		tool(
-			async arguments_ => callRemote('delete_workflow', arguments_),
-			WORKFLOW_TOOL_DEFS.delete_workflow,
-		),
-		tool(
-			async arguments_ => callRemote('set_workflow_run_status', arguments_),
-			WORKFLOW_TOOL_DEFS.set_workflow_run_status,
-		),
-		tool(
-			async arguments_ => callRemote('run_workflow', arguments_),
-			WORKFLOW_TOOL_DEFS.run_workflow,
-		),
-		tool(
-			async arguments_ => callRemote('set_timer_alerts', arguments_),
-			WORKFLOW_TOOL_DEFS.set_timer_alerts,
-		),
-		tool(
-			async arguments_ => callRemote('stop_workflow', arguments_),
-			WORKFLOW_TOOL_DEFS.stop_workflow,
-		),
-	];
+	) as unknown as ReturnType<typeof createWorkflowTools>;
 }
 
 /**
  Dispatches an untrusted tool call request from the sandbox against the allowlisted host tools.
  Rejects unknown tool names and validates arguments with each tool's Zod schema before running.
- @param tools Allowlisted user-space workflow tools returned by `createWorkflowTools`.
- @param name Tool name requested by the sandboxed worker.
- @param arguments_ Raw argument object requested by the sandboxed worker.
- @returns Success with the serialized tool result, or failure with a readable validation/execution error.
+ @param tools Allowlisted host tools returned by `createWorkflowTools`.
+ @param name Tool name requested by the sandbox worker.
+ @param arguments_ Raw argument object from the sandbox worker.
+ @returns Serialized tool output, or an error message if disallowed, invalid, or failing.
  */
 export async function executeWorkflowTool(
 	tools: ReadonlyArray<ReturnType<typeof createWorkflowTools>[number]>,
@@ -233,13 +229,16 @@ export async function executeWorkflowTool(
 ): Promise<Result<string>> {
 	const target = tools.find(item => item.name === name);
 	if (!target) {
-		return failure(`Unknown or disallowed tool: ${name}`);
+		return {ok: false, message: `Unknown or disallowed tool: ${name}`};
 	}
 
 	const definition = WORKFLOW_TOOL_DEFS[target.name];
 	const parsed = definition.schema.safeParse(arguments_);
 	if (!parsed.success) {
-		return failure(`Invalid arguments for ${name}: ${parsed.error.message}`);
+		return {
+			ok: false,
+			message: `Invalid arguments for ${name}: ${parsed.error.message}`,
+		};
 	}
 
 	try {
@@ -247,10 +246,14 @@ export async function executeWorkflowTool(
 			invoke: (input: unknown) => Promise<unknown>;
 		};
 		const output = await invocable.invoke(parsed.data);
-		return success(
-			typeof output === 'string' ? output : JSON.stringify(output),
-		);
+		return {
+			ok: true,
+			value: typeof output === 'string' ? output : JSON.stringify(output),
+		};
 	} catch (error) {
-		return failure(errorMessage(error));
+		return {
+			ok: false,
+			message: error instanceof Error ? error.message : String(error),
+		};
 	}
 }

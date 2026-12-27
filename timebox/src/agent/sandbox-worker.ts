@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import process from 'node:process';
 import readline from 'node:readline';
 import {createTimeboxAgent} from './agent.js';
-import {parseHostMessage, writeProtocolMessage} from './sandbox-protocol.js';
+import {parseHostMessage, writeProtocolMessage} from './sandbox.js';
 import {createRemoteWorkflowTools} from './tools.js';
 
 /**
@@ -54,7 +54,7 @@ function runSandboxWorker(): void {
 			return;
 		}
 
-		void agent.send(message.message).then(result => {
+		void agent.promptAgent(message.message).then(result => {
 			writeProtocolMessage(process.stdout, {
 				type: 'response',
 				id: message.id,

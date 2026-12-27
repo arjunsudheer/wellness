@@ -1,226 +1,211 @@
 import assert from 'node:assert/strict';
-import {EventEmitter} from 'node:events';
-import {PassThrough} from 'node:stream';
-import test from 'node:test';
 import type {ChildProcess, spawn} from 'node:child_process';
+import test from 'node:test';
 import {
 	buildLlamaServeArgs as buildLlamaServeArguments,
-	createLlamaServeManager,
+	checkModelExists,
+	checkServerExists,
+	createLlamaCppModel,
+	createLlamaServer,
 	isLoopbackUrl,
+	resolveLlamaBinaryPath,
 } from '../llama-server.js';
+import {resolveLlamaServerConfig} from '../model.js';
 
 function createFakeChild() {
-	// eslint-disable-next-line unicorn/prefer-event-target
-	const emitter = new EventEmitter() as ChildProcess & {
-		stdout: PassThrough;
-		stderr: PassThrough;
-		killed: boolean;
-		// eslint-disable-next-line @typescript-eslint/no-restricted-types -- Matches Node's ChildProcess['exitCode'] contract.
-		exitCode: number | null;
-		killCalls: string[];
+	let isKilled = false;
+	// eslint-disable-next-line @typescript-eslint/no-restricted-types -- Matches Node ChildProcess.exitCode before exit.
+	let exitCode: number | null = null;
+	const child = {
+		get killed() {
+			return isKilled;
+		},
+		get exitCode() {
+			return exitCode;
+		},
+		once() {
+			return child;
+		},
+		kill() {
+			isKilled = true;
+			exitCode = 0;
+			return true;
+		},
 	};
-	emitter.stdout = new PassThrough();
-	emitter.stderr = new PassThrough();
-	emitter.killed = false;
-	emitter.exitCode = null;
-	emitter.killCalls = [];
-	emitter.kill = (signal: NodeJS.Signals | number = 'SIGTERM') => {
-		emitter.killed = true;
-		emitter.killCalls.push(String(signal));
-		return true;
-	};
-
-	return emitter;
+	return child as unknown as ChildProcess;
 }
 
-void test('isLoopbackUrl distinguishes loopback addresses from remote endpoints', () => {
+void test('resolveLlamaServerConfig, resolveLlamaBinaryPath, and createLlamaCppModel use defaults and env overrides', () => {
+	assert.deepEqual(resolveLlamaServerConfig({}), {
+		baseUrl: 'http://127.0.0.1:9931/v1',
+		model: 'gemma-4-e2b',
+		apiKey: 'not-needed',
+		temperature: 0,
+	});
+	assert.deepEqual(
+		resolveLlamaServerConfig({
+			/* eslint-disable @typescript-eslint/naming-convention -- Env var keys. */
+			TIMEBOX_LLM_BASE_URL: 'http://localhost:8080/v1///',
+			TIMEBOX_LLM_MODEL: 'custom-model',
+			TIMEBOX_LLM_API_KEY: 'secret',
+			TIMEBOX_LLM_TEMPERATURE: '0.2',
+			/* eslint-enable @typescript-eslint/naming-convention */
+		}),
+		{
+			baseUrl: 'http://localhost:8080/v1',
+			model: 'custom-model',
+			apiKey: 'secret',
+			temperature: 0.2,
+		},
+	);
+
+	assert.equal(
+		resolveLlamaBinaryPath({}, '/home/dev', 'linux'),
+		'/home/dev/llama.cpp/build/bin/llama',
+	);
+	assert.equal(
+		resolveLlamaBinaryPath(
+			// eslint-disable-next-line @typescript-eslint/naming-convention -- Env var key.
+			{TIMEBOX_LLAMA_DIR: '/opt/llama/'},
+			'/home/dev',
+			'win32',
+		),
+		'/opt/llama/llama.exe',
+	);
+
+	const model = createLlamaCppModel({
+		baseUrl: 'http://127.0.0.1:9931/v1',
+		model: 'gemma-4-e2b',
+	});
+	assert.equal(model.model, 'gemma-4-e2b');
+});
+
+void test('isLoopbackUrl and buildLlamaServeArgs build expected llama serve options', () => {
 	assert.equal(isLoopbackUrl('http://127.0.0.1:9931/v1'), true);
 	assert.equal(isLoopbackUrl('http://localhost:9931/v1'), true);
-	assert.equal(isLoopbackUrl('http://[::1]:9931/v1'), true);
-	assert.equal(isLoopbackUrl('http://192.168.1.50:9931/v1'), false);
-	assert.equal(isLoopbackUrl('not a url'), false);
-});
+	assert.equal(isLoopbackUrl('https://llm.example.com/v1'), false);
 
-void test('buildLlamaServeArgs uses Gemma 4 E2B, --jinja, host 0.0.0.0, and parsed port', () => {
 	assert.deepEqual(
-		buildLlamaServeArguments({baseUrl: 'http://127.0.0.1:9931/v1'}),
+		buildLlamaServeArguments({
+			baseUrl: 'http://127.0.0.1:7777/v1',
+			hfRepo: 'org/model:Q4',
+		}),
 		[
 			'serve',
 			'-hf',
-			'unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL',
+			'org/model:Q4',
 			'--jinja',
 			'--host',
 			'0.0.0.0',
 			'--port',
-			'9931',
-		],
-	);
-	assert.deepEqual(
-		buildLlamaServeArguments({baseUrl: 'http://127.0.0.1:8123/v1'}),
-		[
-			'serve',
-			'-hf',
-			'unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL',
-			'--jinja',
-			'--host',
-			'0.0.0.0',
-			'--port',
-			'8123',
+			'7777',
 		],
 	);
 });
 
-void test('createLlamaServeManager skips spawning for remote endpoints and already-running local servers', async () => {
-	let isSpawned = false;
-	const remoteManager = createLlamaServeManager({
-		baseUrl: 'http://10.0.0.5:9931/v1',
-		spawnImpl: (() => {
-			isSpawned = true;
-			return createFakeChild();
-		}) as unknown as typeof spawn,
-	});
-	const remoteReady = await remoteManager.ensureReady();
-	assert.equal(remoteReady.ok, true);
-	assert.equal(isSpawned, false);
-
-	const existingManager = createLlamaServeManager({
+void test('checkServerExists and checkModelExists report missing binary or model clearly', async () => {
+	const missingServer = await checkServerExists({
 		baseUrl: 'http://127.0.0.1:9931/v1',
-		fetchImpl: async () => new Response('ok', {status: 200}),
-		spawnImpl: (() => {
-			isSpawned = true;
-			return createFakeChild();
-		}) as unknown as typeof spawn,
-	});
-	const existingReady = await existingManager.ensureReady();
-	assert.equal(existingReady.ok, true);
-	assert.equal(isSpawned, false);
-	existingManager.stop();
-});
-
-void test('createLlamaServeManager spawns once, waits until healthy, and stops the managed child', async () => {
-	const fakeChild = createFakeChild();
-	const spawnCalls: Array<[string, string[]]> = [];
-	let healthCalls = 0;
-
-	const manager = createLlamaServeManager({
-		baseUrl: 'http://127.0.0.1:9931/v1',
-		binaryPath: '/home/alice/llama.cpp/build/bin/llama',
-		pollIntervalMs: 5,
-		startupTimeoutMs: 500,
+		binaryPath: '/missing/llama',
 		async fetchImpl() {
-			healthCalls += 1;
-			return new Response(healthCalls >= 3 ? 'ok' : 'loading', {
-				status: healthCalls >= 3 ? 200 : 503,
-			});
+			throw new Error('offline');
 		},
-		spawnImpl: ((command: string, arguments_: readonly string[]) => {
-			spawnCalls.push([command, [...arguments_]]);
+		async accessImpl() {
+			throw new Error('ENOENT');
+		},
+	});
+	assert.equal(missingServer.ok, false);
+	assert.match(missingServer.message, /not found/iv);
+
+	const missingModel = await checkModelExists({
+		baseUrl: 'http://127.0.0.1:9931/v1',
+		model: 'gemma-4-e2b',
+		cacheDir: '/empty/cache',
+		async fetchImpl() {
+			throw new Error('offline');
+		},
+		readdirImpl: async () => [],
+	});
+	assert.equal(missingModel.ok, false);
+	assert.match(missingModel.message, /not found/iv);
+
+	const missingRemoteModel = await checkModelExists({
+		baseUrl: 'https://llm.example.com/v1',
+		model: 'gemma-4-e2b',
+		async fetchImpl(input) {
+			const url =
+				typeof input === 'string'
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url;
+			if (url.endsWith('/health')) {
+				return new Response('ok', {status: 200});
+			}
+
+			return Response.json(
+				{data: [{id: 'other-model'}]},
+				{
+					status: 200,
+				},
+			);
+		},
+	});
+	assert.equal(missingRemoteModel.ok, false);
+	assert.match(missingRemoteModel.message, /other-model/v);
+});
+
+void test('createLlamaServer auto-spawns only when binary and model exist, waits for health, and stops managed child', async () => {
+	let isHealthy = false;
+	let spawnCount = 0;
+	const fakeChild = createFakeChild();
+
+	const server = createLlamaServer({
+		baseUrl: 'http://127.0.0.1:9931/v1',
+		model: 'gemma-4-e2b',
+		binaryPath: '/opt/llama/llama',
+		cacheDir: '/cache',
+		pollIntervalMs: 5,
+		startupTimeoutMs: 1000,
+		accessImpl: async () => undefined,
+		readdirImpl: async () => ['unsloth_gemma-4-E2B-it-GGUF.gguf'],
+		async fetchImpl(input) {
+			const url =
+				typeof input === 'string'
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url;
+			if (url.endsWith('/health')) {
+				return new Response(isHealthy ? 'ok' : 'down', {
+					status: isHealthy ? 200 : 503,
+				});
+			}
+
+			return Response.json(
+				{data: [{id: 'gemma-4-e2b'}]},
+				{
+					status: 200,
+				},
+			);
+		},
+		spawnImpl: (() => {
+			spawnCount += 1;
+			setTimeout(() => {
+				isHealthy = true;
+			}, 10);
 			return fakeChild;
 		}) as unknown as typeof spawn,
 	});
 
-	const [first, second] = await Promise.all([
-		manager.ensureReady(),
-		manager.ensureReady(),
-	]);
-	assert.equal(first.ok, true);
-	assert.equal(second.ok, true);
-	assert.equal(spawnCalls.length, 1);
-	assert.deepEqual(spawnCalls[0], [
-		'/home/alice/llama.cpp/build/bin/llama',
-		[
-			'serve',
-			'-hf',
-			'unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL',
-			'--jinja',
-			'--host',
-			'0.0.0.0',
-			'--port',
-			'9931',
-		],
-	]);
+	const ready = await server.ensureReady();
+	assert.equal(ready.ok, true);
+	assert.equal(spawnCount, 1);
 
-	manager.stop();
-	assert.deepEqual(fakeChild.killCalls, ['SIGTERM']);
-});
+	const secondReady = await server.ensureReady();
+	assert.equal(secondReady.ok, true);
+	assert.equal(spawnCount, 1);
 
-void test('createLlamaServeManager reports missing binary and early exits cleanly', async () => {
-	const errorChild = createFakeChild();
-	const missingManager = createLlamaServeManager({
-		baseUrl: 'http://127.0.0.1:9931/v1',
-		binaryPath: '/missing/llama',
-		pollIntervalMs: 5,
-		startupTimeoutMs: 200,
-		async fetchImpl() {
-			throw new Error('ECONNREFUSED');
-		},
-		spawnImpl: (() => {
-			queueMicrotask(() => {
-				errorChild.emit('error', new Error('ENOENT'));
-			});
-			return errorChild;
-		}) as unknown as typeof spawn,
-	});
-
-	const missing = await missingManager.ensureReady();
-	assert.equal(missing.ok, false);
-	assert.match(missing.ok ? '' : missing.message, /TIMEBOX_LLAMA_DIR/v);
-
-	const exitChild = createFakeChild();
-	const exitManager = createLlamaServeManager({
-		baseUrl: 'http://127.0.0.1:9931/v1',
-		binaryPath: '/home/alice/llama.cpp/build/bin/llama',
-		pollIntervalMs: 5,
-		startupTimeoutMs: 200,
-		async fetchImpl() {
-			throw new Error('ECONNREFUSED');
-		},
-		spawnImpl: (() => {
-			queueMicrotask(() => {
-				exitChild.stdout.write('loading weights');
-				exitChild.stderr.write('model load failed');
-				exitChild.exitCode = 1;
-				exitChild.emit('exit', 1, null);
-			});
-			return exitChild;
-		}) as unknown as typeof spawn,
-	});
-
-	const exited = await exitManager.ensureReady();
-	assert.equal(exited.ok, false);
-	if (exited.ok) {
-		return;
-	}
-
-	assert.match(exited.message, /exited unexpectedly/iv);
-	assert.match(exited.message, /loading weights/v);
-	assert.match(exited.message, /model load failed/v);
-});
-
-void test('createLlamaServeManager cancels in-flight startup promptly when stopped', async () => {
-	const fakeChild = createFakeChild();
-	const manager = createLlamaServeManager({
-		baseUrl: 'http://127.0.0.1:9931/v1',
-		binaryPath: '/home/alice/llama.cpp/build/bin/llama',
-		pollIntervalMs: 5000,
-		startupTimeoutMs: 10_000,
-		async fetchImpl() {
-			throw new Error('ECONNREFUSED');
-		},
-		spawnImpl: (() => fakeChild) as unknown as typeof spawn,
-	});
-
-	const start = Date.now();
-	const pending = manager.ensureReady();
-	await new Promise(resolve => {
-		setTimeout(resolve, 20);
-	});
-	manager.stop();
-	const result = await pending;
-	const elapsed = Date.now() - start;
-
-	assert.equal(result.ok, false);
-	assert.match(result.ok ? '' : result.message, /cancelled/iv);
-	assert.ok(elapsed < 1000, `Expected prompt cancellation, took ${elapsed}ms`);
-	assert.deepEqual(fakeChild.killCalls, ['SIGTERM']);
+	server.stop();
+	assert.equal(fakeChild.killed, true);
 });

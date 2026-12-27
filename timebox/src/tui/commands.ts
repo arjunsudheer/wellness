@@ -1,35 +1,33 @@
 import {
-	normalize,
-	type Result,
-	type TimerSnapshot,
-	type Workflow,
+	WORKFLOW_RUNNING_STORE_ERROR,
+	type WorkflowRunner,
 	type WorkflowStore,
 } from '../core/index.js';
+import {CREATE_PROMPTS} from './create-prompts.js';
 import {
 	formatStatusMessage,
 	formatWorkflow,
 	formatWorkflowListMessage,
 	type FormattedMessage,
-} from './workflow-format.js';
-import {CREATE_PROMPTS} from './workflow-prompts.js';
+} from './show-format.js';
 
 export type CommandContext = {
 	store: WorkflowStore;
+	runner: WorkflowRunner;
 	respond: (text: string, boldLineNumbers?: ReadonlySet<number>) => void;
 	startCreate: () => void;
-	startWorkflow: (name: string) => Promise<Result<Workflow>>;
-	setAlertsEnabled: (isEnabled: boolean) => TimerSnapshot;
-	stopWorkflow: () => Result<TimerSnapshot>;
 	exit: () => void;
 };
 
 /**
-Loads the formatted completion status message shown on launch and after a workflow ends.
-*/
+ Loads the formatted completion status message shown on launch and after a workflow ends.
+ @param store Workflow store to query.
+ @returns Formatted message text with optional bold section heading line indices.
+ */
 export async function loadStatusMessage(
 	store: WorkflowStore,
 ): Promise<FormattedMessage> {
-	const workflows = await store.readAll();
+	const workflows = await store.show();
 	if (!workflows.ok) {
 		return {text: workflows.message};
 	}
@@ -42,21 +40,15 @@ export async function loadStatusMessage(
 }
 
 /**
-Dispatches a trimmed slash command (including its leading `/`).
-*/
+ Dispatches a trimmed slash command (including its leading `/`) directly to `core/`.
+ @param command Raw trimmed slash command entered by the user.
+ @param context Core handles, response writer, create-wizard starter, and exit callback.
+ */
 export async function handleSlashCommand(
 	command: string,
 	context: CommandContext,
 ): Promise<void> {
-	const {
-		store,
-		respond,
-		startCreate,
-		startWorkflow,
-		setAlertsEnabled,
-		stopWorkflow,
-		exit,
-	} = context;
+	const {store, runner, respond, startCreate, exit} = context;
 	const [name = '', ...arguments_] = command.slice(1).split(/\s+/v);
 	const rawName = arguments_.join(' ').trim();
 
@@ -68,40 +60,34 @@ export async function handleSlashCommand(
 		}
 
 		case 'show': {
-			if (rawName === '') {
-				const workflows = await store.readAll();
-				if (!workflows.ok) {
-					respond(workflows.message);
-					break;
-				}
-
-				if (workflows.value.length === 0) {
-					respond('No workflows yet. Use /create to add one.');
-					break;
-				}
-
-				const formatted = formatWorkflowListMessage(workflows.value);
-				respond(formatted.text, formatted.boldLineNumbers);
-				break;
-			}
-
-			const normalized = normalize(rawName);
-			if (!normalized.ok) {
-				respond(normalized.message);
-				break;
-			}
-
-			const found = await store.read(normalized.value);
+			const found = await store.show(rawName === '' ? undefined : rawName);
 			if (!found.ok) {
 				respond(found.message);
 				break;
 			}
 
-			respond(formatWorkflow(found.value));
+			if (rawName === '') {
+				if (found.value.length === 0) {
+					respond('No workflows yet. Use /create to add one.');
+					break;
+				}
+
+				const formatted = formatWorkflowListMessage(found.value);
+				respond(formatted.text, formatted.boldLineNumbers);
+				break;
+			}
+
+			const workflow = found.value[0];
+			respond(workflow ? formatWorkflow(workflow) : 'Workflow was not found.');
 			break;
 		}
 
 		case 'create': {
+			if (runner.getStatus().running) {
+				respond(WORKFLOW_RUNNING_STORE_ERROR);
+				break;
+			}
+
 			startCreate();
 			respond(`${CREATE_PROMPTS[0].prompt} (or /cancel):`);
 			break;
@@ -113,15 +99,9 @@ export async function handleSlashCommand(
 				break;
 			}
 
-			const normalized = normalize(rawName);
-			if (!normalized.ok) {
-				respond(normalized.message);
-				break;
-			}
-
-			const deleted = await store.delete(normalized.value);
+			const deleted = await store.delete(rawName);
 			respond(
-				deleted.ok ? `Deleted workflow ${normalized.value}.` : deleted.message,
+				deleted.ok ? `Deleted workflow ${deleted.value}.` : deleted.message,
 			);
 			break;
 		}
@@ -132,13 +112,7 @@ export async function handleSlashCommand(
 				break;
 			}
 
-			const normalized = normalize(rawName);
-			if (!normalized.ok) {
-				respond(normalized.message);
-				break;
-			}
-
-			const started = await startWorkflow(normalized.value);
+			const started = await runner.run(rawName);
 			respond(
 				started.ok
 					? `Starting ${started.value.name}. Marked complete for today.`
@@ -154,13 +128,13 @@ export async function handleSlashCommand(
 				break;
 			}
 
-			setAlertsEnabled(mode === 'on');
-			respond(`Timer reminders turned ${mode}.`);
+			const updated = runner.setAlerts(mode === 'on');
+			respond(updated.ok ? `Timer reminders turned ${mode}.` : updated.message);
 			break;
 		}
 
 		case 'stop': {
-			const stopped = stopWorkflow();
+			const stopped = runner.stop();
 			if (!stopped.ok) {
 				respond(stopped.message);
 			}
@@ -169,6 +143,7 @@ export async function handleSlashCommand(
 		}
 
 		case 'quit': {
+			runner.quit();
 			exit();
 			break;
 		}
@@ -180,14 +155,15 @@ export async function handleSlashCommand(
 }
 
 /**
-Builds the TUI help message and the exact line indices of its section headings.
-*/
+ Builds the TUI help message and the exact line indices of its section headings.
+ @returns Formatted help text and bold heading line numbers.
+ */
 export function helpMessage(): FormattedMessage {
 	const formatGroup = (entries: Array<[string, string]>) =>
 		entries.map(([command, description]) => `${command}: ${description}`);
 	const sections: Array<{title: string; lines: string[]}> = [
 		{
-			title: 'Workflows:',
+			title: 'Workflows (unavailable while a workflow is running):',
 			lines: formatGroup([
 				[
 					'/show <name>',
@@ -207,10 +183,6 @@ export function helpMessage(): FormattedMessage {
 		{
 			title: 'While a workflow is running:',
 			lines: formatGroup([
-				[
-					'/alerts <on|off>',
-					'Turn audible 5-minute, 1-minute, and completion alerts on or off.',
-				],
 				['/stop', 'Stop the current workflow and append the status view.'],
 			]),
 		},
@@ -223,7 +195,13 @@ export function helpMessage(): FormattedMessage {
 		},
 		{
 			title: 'Other:',
-			lines: formatGroup([['/quit', 'Close Timebox.']]),
+			lines: formatGroup([
+				[
+					'/alerts <on|off>',
+					'Turn audible 5-minute, 1-minute, and completion alerts on or off (works anytime).',
+				],
+				['/quit', 'Close Timebox.'],
+			]),
 		},
 	];
 
@@ -242,8 +220,9 @@ export function helpMessage(): FormattedMessage {
 }
 
 /**
-Builds the plain-text TUI help text for every supported slash command.
-*/
+ Builds the plain-text TUI help text for every supported slash command.
+ @returns Help text string.
+ */
 export function helpText(): string {
 	return helpMessage().text;
 }

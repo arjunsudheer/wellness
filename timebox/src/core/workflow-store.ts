@@ -1,5 +1,5 @@
+import {randomUUID} from 'node:crypto';
 import {
-	access,
 	mkdir,
 	readdir,
 	readFile,
@@ -11,19 +11,211 @@ import {
 import {homedir} from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import {randomUUID} from 'node:crypto';
-import {errorMessage, failure, success, type Result} from './result.js';
-import {
-	NORMALIZED_NAME_ERROR,
-	NORMALIZED_NAME_PATTERN,
-	validateWorkflow,
-	validateWorkflowInput,
-	type Workflow,
-} from './workflow.js';
+import {z} from 'zod';
+
+export type Result<T> = {ok: true; value: T} | {ok: false; message: string};
+
+export const NORMALIZED_NAME_PATTERN = /^[0-9a-z]+(?:-[0-9a-z]+)*$/v;
+export const NORMALIZED_NAME_ERROR =
+	'Workflow name must use lowercase letters, numbers, and single hyphens between words.';
+export const WORKFLOW_RUNNING_STORE_ERROR =
+	'Cannot run this command while a workflow is running.';
 
 /**
-Returns the configured workflow storage directory, or `~/.timebox/workflows` by default.
+ Converts a workflow name to its canonical lowercase, hyphenated form.
+ @param name User-entered workflow name.
+ @returns Canonical name or a message when its characters or hyphen placement are invalid.
+ */
+export function normalize(name: string): Result<string> {
+	const normalized = name.trim().toLowerCase().replaceAll(/\s+/gv, '-');
+	return NORMALIZED_NAME_PATTERN.test(normalized)
+		? {ok: true, value: normalized}
+		: {ok: false, message: NORMALIZED_NAME_ERROR};
+}
+
+/**
+ Parses whitespace-delimited values and keeps double-quoted entries together.
+ @param input User-entered list, where double quotes group values containing spaces.
+ @returns Parsed list, or a message for malformed quotes or empty quoted entries.
+ */
+export function parseSpaceDelimitedList(input: string): Result<string[]> {
+	const values: string[] = [];
+	let current = '';
+	let isInQuotes = false;
+	let hasValue = false;
+
+	const flush = (): Result<void> => {
+		if (!hasValue) {
+			return {ok: true, value: undefined};
+		}
+
+		if (current.trim().length === 0) {
+			return {ok: false, message: 'List items cannot be empty.'};
+		}
+
+		values.push(current);
+		current = '';
+		hasValue = false;
+		return {ok: true, value: undefined};
+	};
+
+	for (let index = 0; index < input.length; index += 1) {
+		const character = input[index];
+		if (character === '"') {
+			isInQuotes = !isInQuotes;
+			hasValue = true;
+			continue;
+		}
+
+		if (
+			character === '\\' &&
+			isInQuotes &&
+			['"', '\\'].includes(input[index + 1] ?? '')
+		) {
+			current += input[index + 1];
+			index += 1;
+			hasValue = true;
+			continue;
+		}
+
+		if (!isInQuotes && /\s/v.test(character ?? '')) {
+			const flushed = flush();
+			if (!flushed.ok) {
+				return flushed;
+			}
+
+			continue;
+		}
+
+		current += character;
+		hasValue = true;
+	}
+
+	if (isInQuotes) {
+		return {
+			ok: false,
+			message: 'A quoted list item is missing its closing double quote.',
+		};
+	}
+
+	const flushed = flush();
+	return flushed.ok ? {ok: true, value: values} : flushed;
+}
+
+/**
+Creates a Zod schema for a list of non-empty strings with user-facing item errors.
 */
+function stringListSchema(label: string) {
+	return z.array(
+		z
+			.string({error: `${label} item must be a non-empty string.`})
+			.refine(item => item.trim().length > 0, {
+				error: `${label} item must be a non-empty string.`,
+			}),
+		{error: `${label} must be a list of strings.`},
+	);
+}
+
+const durationSchema = z
+	.number({error: 'Workflow time must be a positive whole number of minutes.'})
+	.int({error: 'Workflow time must be a positive whole number of minutes.'})
+	.positive({
+		error: 'Workflow time must be a positive whole number of minutes.',
+	});
+
+const normalizedInputNameSchema = z
+	.string({error: 'workflow name must be a non-empty string.'})
+	.transform((value, context) => {
+		const normalized = normalize(value);
+		if (!normalized.ok) {
+			context.addIssue({
+				code: 'custom',
+				message: normalized.message,
+			});
+			return z.NEVER;
+		}
+
+		return normalized.value;
+	});
+
+const storedNameSchema = z
+	.string({error: 'Stored workflow name must already be normalized.'})
+	.regex(NORMALIZED_NAME_PATTERN, {
+		error: 'Stored workflow name must already be normalized.',
+	});
+
+const workflowInputSchema = z.strictObject({
+	name: normalizedInputNameSchema,
+	durationMinutes: durationSchema,
+	apps: stringListSchema('apps'),
+	webUrls: stringListSchema('web URLs'),
+	files: stringListSchema('files'),
+});
+
+/* eslint-disable @typescript-eslint/naming-convention -- Persisted workflow JSON schema keys. */
+const workflowSchema = z.strictObject({
+	schema_version: z.literal(1, {error: 'Workflow must use schema_version 1.'}),
+	name: storedNameSchema,
+	duration_minutes: durationSchema,
+	apps: stringListSchema('apps'),
+	web_urls: stringListSchema('web URLs'),
+	files: stringListSchema('files'),
+	is_run: z.boolean({error: 'Workflow is_run must be a boolean.'}),
+});
+/* eslint-enable @typescript-eslint/naming-convention */
+
+export type Workflow = z.infer<typeof workflowSchema>;
+
+export type WorkflowInput = z.infer<typeof workflowInputSchema>;
+
+export type WorkflowAction =
+	| {type: 'open_app'; app: string}
+	| {type: 'open_url'; url: string}
+	| {type: 'open_file'; path: string};
+
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+	apps: 'apps',
+	webUrls: 'web URLs',
+	// eslint-disable-next-line @typescript-eslint/naming-convention
+	web_urls: 'web URLs',
+	files: 'files',
+};
+
+/**
+Formats the first Zod validation issue into a concise user-facing error message.
+*/
+function formatZodIssue(error: z.ZodError, objectLabel: string): string {
+	const issue = error.issues[0];
+	if (!issue) {
+		return `Invalid ${objectLabel}.`;
+	}
+
+	if (
+		issue.code === 'unrecognized_keys' &&
+		issue.keys[0] !== undefined &&
+		issue.keys[0] !== ''
+	) {
+		return `${objectLabel} contains unsupported field '${issue.keys[0]}'.`;
+	}
+
+	if (issue.path.length === 0 && issue.code === 'invalid_type') {
+		return `${objectLabel} must be an object.`;
+	}
+
+	if (issue.path.length === 2 && typeof issue.path[1] === 'number') {
+		const field = String(issue.path[0]);
+		const label = FIELD_LABELS[field] ?? field;
+		return `${label} item ${issue.path[1] + 1} must be a non-empty string.`;
+	}
+
+	return issue.message;
+}
+
+/**
+ Returns the configured workflow storage directory, or `~/.timebox/workflows` by default.
+ @param environment Environment mapping to inspect for `TIMEBOX_DATA_DIR`.
+ @returns Absolute path to the workflow directory.
+ */
 export function defaultWorkflowsDirectory(
 	environment: NodeJS.ProcessEnv = process.env,
 ): string {
@@ -34,289 +226,330 @@ export function defaultWorkflowsDirectory(
 }
 
 /**
+Checks whether a caught error carries a specific Node filesystem error code.
+*/
+function hasErrorCode(error: unknown, code: string): boolean {
+	return error instanceof Error && 'code' in error && error.code === code;
+}
+
+/**
+Converts an unknown thrown value into a readable message string.
+*/
+function toErrorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/**
 Stores current-schema workflows as JSON files named after their normalized names.
+Exposes the four store commands: `create`, `show`, `delete`, and `setRunStatus`.
+All commands are blocked while a workflow is currently running.
 */
 export class WorkflowStore {
 	private readonly directory: string;
+	private isWorkflowRunning: () => boolean;
 
 	/**
 	 Creates a workflow store backed by the given directory.
 	 @param directory Directory where normalized workflow-name JSON files are stored.
+	 @param isWorkflowRunning Optional predicate returning `true` while a workflow is running.
 	 */
-	constructor(directory: string) {
+	constructor(
+		directory: string,
+		isWorkflowRunning: () => boolean = () => false,
+	) {
 		this.directory = directory;
+		this.isWorkflowRunning = isWorkflowRunning;
 	}
 
 	/**
-	Atomically replaces a workflow JSON file via a temporary sibling file.
+	Normalizes and validates a user-supplied workflow name.
 	*/
-	private async writeWorkflow(
-		filePath: string,
-		workflow: Workflow,
-	): Promise<Result<Workflow>> {
-		const temporaryFile = `${filePath}.${randomUUID()}.tmp`;
-		try {
-			await writeFile(temporaryFile, `${JSON.stringify(workflow, null, 2)}\n`, {
-				flag: 'wx',
-			});
-			await rename(temporaryFile, filePath);
-			return success(workflow);
-		} catch (error) {
-			await rm(temporaryFile, {force: true}).catch(() => {
-				// Best-effort cleanup.
-			});
-			return failure(errorMessage(error));
-		}
+	private normalizeName(name: string): Result<string> {
+		return normalize(name);
 	}
 
 	/**
-	Returns the filesystem path for an already-validated normalized workflow name.
+	Reads, parses, and validates one persisted workflow JSON file by normalized name.
 	*/
-	private workflowPath(name: string): string {
-		return path.join(this.directory, `${name}.json`);
-	}
-
-	/**
-	Validates a normalized name and builds its workflow-file path.
-	*/
-	private validateWorkflowPath(name: string): Result<string> {
-		return NORMALIZED_NAME_PATTERN.test(name)
-			? success(this.workflowPath(name))
-			: failure(NORMALIZED_NAME_ERROR);
-	}
-
-	/**
-	 Lists stored workflow names without reading file contents.
-	 @returns Sorted names of `.json` files without loading contents or creating the directory.
-	 */
-	async listNames(): Promise<Result<string[]>> {
-		try {
-			const entries = await readdir(this.directory);
-			const names = entries
-				.filter(name => name.endsWith('.json'))
-				.map(name => path.basename(name, '.json'))
-				.toSorted();
-			return success(names);
-		} catch (error) {
-			return hasErrorCode(error, 'ENOENT')
-				? success([])
-				: failure(errorMessage(error));
-		}
-	}
-
-	/**
-	 Reads and validates all stored workflows in sorted name order.
-	 @returns Validated workflows, or the first listing, read, JSON, or schema error.
-	 */
-	async readAll(): Promise<Result<Workflow[]>> {
-		const listed = await this.listNames();
-		if (!listed.ok) {
-			return listed;
-		}
-
-		const results = await Promise.all(
-			listed.value.map(async name => this.read(name)),
-		);
-		const failed = results.find(result => !result.ok);
-		return failed && !failed.ok
-			? failed
-			: success(results.flatMap(result => (result.ok ? [result.value] : [])));
-	}
-
-	/**
-	 Reads and validates one current-schema workflow.
-	 @param name Exact normalized workflow name and filename stem.
-	 @returns The validated workflow, or a message for an invalid name, missing file, malformed JSON, or invalid schema.
-	 */
-	async read(name: string): Promise<Result<Workflow>> {
-		const file = this.validateWorkflowPath(name);
-		if (!file.ok) {
-			return file;
-		}
-
+	private async readFile(name: string): Promise<Result<Workflow>> {
+		const filePath = path.join(this.directory, `${name}.json`);
 		let contents: string;
 		try {
-			contents = await readFile(file.value, 'utf8');
+			contents = await readFile(filePath, 'utf8');
 		} catch (error) {
-			return failure(
-				hasErrorCode(error, 'ENOENT')
+			return {
+				ok: false,
+				message: hasErrorCode(error, 'ENOENT')
 					? `Workflow '${name}' was not found.`
-					: errorMessage(error),
-			);
+					: toErrorMessage(error),
+			};
 		}
 
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(contents);
 		} catch {
-			return failure(`Workflow '${name}' contains invalid JSON.`);
+			return {ok: false, message: `Workflow '${name}' contains invalid JSON.`};
 		}
 
-		const workflow = validateWorkflow(parsed);
-		if (!workflow.ok) {
-			return workflow;
+		const validated = workflowSchema.safeParse(parsed);
+		if (!validated.success) {
+			return {
+				ok: false,
+				message: formatZodIssue(validated.error, 'workflow'),
+			};
 		}
 
-		if (workflow.value.name !== name) {
-			return failure(
-				`Workflow file '${name}.json' must contain matching normalized name '${name}'.`,
-			);
+		if (validated.data.name !== name) {
+			return {
+				ok: false,
+				message: `Workflow file '${name}.json' must contain matching normalized name '${name}'.`,
+			};
 		}
 
-		return workflow;
+		return {ok: true, value: validated.data};
 	}
 
 	/**
-	 Validates and exclusively creates a workflow file.
+	 Attaches the runtime running-state predicate (used when wiring `WorkflowStore` with `WorkflowRunner`).
+	 @param isWorkflowRunning Predicate returning `true` while a workflow is active.
+	 */
+	bindRunningCheck(isWorkflowRunning: () => boolean): void {
+		this.isWorkflowRunning = isWorkflowRunning;
+	}
+
+	/**
+	 Validates and exclusively creates a workflow JSON file.
 	 @param value Unknown input checked against the workflow-create schema.
-	 @returns The created workflow, or a validation, duplicate, or filesystem message.
+	 @returns The created workflow, or a running-state, validation, duplicate, or filesystem error.
 	 */
 	async create(value: unknown): Promise<Result<Workflow>> {
-		const input = validateWorkflowInput(value);
-		if (!input.ok) {
-			return input;
+		if (this.isWorkflowRunning()) {
+			return {ok: false, message: WORKFLOW_RUNNING_STORE_ERROR};
+		}
+
+		const parsed = workflowInputSchema.safeParse(value);
+		if (!parsed.success) {
+			return {
+				ok: false,
+				message: formatZodIssue(parsed.error, 'workflow input'),
+			};
+		}
+
+		const normalized = this.normalizeName(parsed.data.name);
+		if (!normalized.ok) {
+			return normalized;
 		}
 
 		/* eslint-disable @typescript-eslint/naming-convention -- Persisted workflow JSON schema keys. */
 		const workflow: Workflow = {
 			schema_version: 1,
-			name: input.value.name,
-			duration_minutes: input.value.durationMinutes,
-			apps: input.value.apps,
-			web_urls: input.value.webUrls,
-			files: input.value.files,
+			name: normalized.value,
+			duration_minutes: parsed.data.durationMinutes,
+			apps: parsed.data.apps,
+			web_urls: parsed.data.webUrls,
+			files: parsed.data.files,
 			is_run: false,
 		};
 		/* eslint-enable @typescript-eslint/naming-convention */
 
+		const filePath = path.join(this.directory, `${workflow.name}.json`);
 		try {
 			await mkdir(this.directory, {recursive: true});
-			await writeFile(
-				this.workflowPath(workflow.name),
-				`${JSON.stringify(workflow, null, 2)}\n`,
-				{flag: 'wx'},
-			);
-			return success(workflow);
+			await writeFile(filePath, `${JSON.stringify(workflow, null, 2)}\n`, {
+				flag: 'wx',
+			});
+			return {ok: true, value: workflow};
 		} catch (error) {
-			return failure(
-				hasErrorCode(error, 'EEXIST')
+			return {
+				ok: false,
+				message: hasErrorCode(error, 'EEXIST')
 					? `Workflow '${workflow.name}' already exists.`
-					: errorMessage(error),
-			);
+					: toErrorMessage(error),
+			};
 		}
 	}
 
 	/**
-	 Marks a workflow as run or not run for the current day.
-	 @param name Exact normalized workflow name.
+	 Reads and validates one workflow by name, or all workflows sorted by name when omitted.
+	 @param name Optional workflow name (normalized before lookup).
+	 @returns Matching validated workflow(s), or a running-state, validation, or read error.
+	 */
+	async show(name?: string): Promise<Result<Workflow[]>> {
+		if (this.isWorkflowRunning()) {
+			return {ok: false, message: WORKFLOW_RUNNING_STORE_ERROR};
+		}
+
+		const trimmed = name?.trim();
+		if (trimmed !== undefined && trimmed !== '') {
+			const normalized = this.normalizeName(trimmed);
+			if (!normalized.ok) {
+				return normalized;
+			}
+
+			const found = await this.readFile(normalized.value);
+			return found.ok ? {ok: true, value: [found.value]} : found;
+		}
+
+		let entries: string[];
+		try {
+			entries = await readdir(this.directory);
+		} catch (error) {
+			return hasErrorCode(error, 'ENOENT')
+				? {ok: true, value: []}
+				: {ok: false, message: toErrorMessage(error)};
+		}
+
+		const names = entries
+			.filter(entry => entry.endsWith('.json'))
+			.map(entry => path.basename(entry, '.json'))
+			.toSorted();
+
+		const workflows: Workflow[] = [];
+		for (const workflowName of names) {
+			// eslint-disable-next-line no-await-in-loop -- Sequential read preserves deterministic first-error reporting.
+			const found = await this.readFile(workflowName);
+			if (!found.ok) {
+				return found;
+			}
+
+			workflows.push(found.value);
+		}
+
+		return {ok: true, value: workflows};
+	}
+
+	/**
+	 Deletes an existing workflow file.
+	 @param name Workflow name (normalized before removal).
+	 @returns Success after removal, or a running-state, validation, missing-file, or filesystem error.
+	 */
+	async delete(name: string): Promise<Result<string>> {
+		if (this.isWorkflowRunning()) {
+			return {ok: false, message: WORKFLOW_RUNNING_STORE_ERROR};
+		}
+
+		const normalized = this.normalizeName(name);
+		if (!normalized.ok) {
+			return normalized;
+		}
+
+		const filePath = path.join(this.directory, `${normalized.value}.json`);
+		try {
+			await unlink(filePath);
+			return {ok: true, value: normalized.value};
+		} catch (error) {
+			return {
+				ok: false,
+				message:
+					hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'EISDIR')
+						? `Workflow '${normalized.value}' was not found.`
+						: toErrorMessage(error),
+			};
+		}
+	}
+
+	/**
+	 Sets `is_run` for one named workflow, or for every stored workflow when `name` is omitted.
 	 @param isRun New completion flag value.
-	 @returns The updated workflow, or a lookup, validation, or filesystem message.
+	 @param name Optional workflow name (normalized before update).
+	 @returns The updated workflow when `name` is given, or the number of workflows updated when omitted.
 	 */
-	async setRunStatus(name: string, isRun: boolean): Promise<Result<Workflow>> {
-		const current = await this.read(name);
-		if (!current.ok) {
-			return current;
+	async setRunStatus(isRun: boolean, name: string): Promise<Result<Workflow>>;
+	async setRunStatus(isRun: boolean): Promise<Result<number>>;
+	async setRunStatus(
+		isRun: boolean,
+		name?: string,
+	): Promise<Result<Workflow | number>> {
+		if (this.isWorkflowRunning()) {
+			return {ok: false, message: WORKFLOW_RUNNING_STORE_ERROR};
 		}
 
-		if (current.value.is_run === isRun) {
-			return current;
+		const writeUpdated = async (
+			workflow: Workflow,
+		): Promise<Result<Workflow>> => {
+			const filePath = path.join(this.directory, `${workflow.name}.json`);
+			const temporaryFile = `${filePath}.${randomUUID()}.tmp`;
+			const updated: Workflow = {
+				...workflow,
+				// eslint-disable-next-line @typescript-eslint/naming-convention
+				is_run: isRun,
+			};
+			try {
+				await writeFile(
+					temporaryFile,
+					`${JSON.stringify(updated, null, 2)}\n`,
+					{
+						flag: 'wx',
+					},
+				);
+				await rename(temporaryFile, filePath);
+				return {ok: true, value: updated};
+			} catch (error) {
+				await rm(temporaryFile, {force: true}).catch(() => {
+					// Best-effort cleanup.
+				});
+				return {ok: false, message: toErrorMessage(error)};
+			}
+		};
+
+		if (name !== undefined) {
+			const normalized = this.normalizeName(name);
+			if (!normalized.ok) {
+				return normalized;
+			}
+
+			const current = await this.readFile(normalized.value);
+			if (!current.ok) {
+				return current;
+			}
+
+			if (current.value.is_run === isRun) {
+				return current;
+			}
+
+			return writeUpdated(current.value);
 		}
 
-		return this.writeWorkflow(this.workflowPath(name), {
-			...current.value,
-			// eslint-disable-next-line @typescript-eslint/naming-convention
-			is_run: isRun,
-		});
-	}
-
-	/**
-	 Resets `is_run` to `false` for every workflow that is currently marked run.
-	 @returns The number of workflows reset, or the first error encountered.
-	 */
-	async resetAllRunStatus(): Promise<Result<number>> {
-		const listed = await this.listNames();
-		if (!listed.ok) {
-			return listed;
+		let entries: string[];
+		try {
+			entries = await readdir(this.directory);
+		} catch (error) {
+			return hasErrorCode(error, 'ENOENT')
+				? {ok: true, value: 0}
+				: {ok: false, message: toErrorMessage(error)};
 		}
 
-		let resetCount = 0;
+		const names = entries
+			.filter(entry => entry.endsWith('.json'))
+			.map(entry => path.basename(entry, '.json'))
+			.toSorted();
+
+		let updatedCount = 0;
 		let firstError: string | undefined;
-		for (const name of listed.value) {
-			// eslint-disable-next-line no-await-in-loop -- Sequential reset preserves deterministic first-error reporting.
-			const current = await this.read(name);
+		for (const workflowName of names) {
+			// eslint-disable-next-line no-await-in-loop -- Sequential update preserves deterministic first-error reporting.
+			const current = await this.readFile(workflowName);
 			if (!current.ok) {
 				firstError ??= current.message;
 				continue;
 			}
 
-			if (!current.value.is_run) {
+			if (current.value.is_run === isRun) {
 				continue;
 			}
 
-			// eslint-disable-next-line no-await-in-loop -- Sequential reset preserves deterministic first-error reporting.
-			const updated = await this.writeWorkflow(this.workflowPath(name), {
-				...current.value,
-				// eslint-disable-next-line @typescript-eslint/naming-convention
-				is_run: false,
-			});
+			// eslint-disable-next-line no-await-in-loop -- Sequential update preserves deterministic first-error reporting.
+			const updated = await writeUpdated(current.value);
 			if (updated.ok) {
-				resetCount++;
+				updatedCount += 1;
 			} else {
 				firstError ??= updated.message;
 			}
 		}
 
-		return firstError === undefined ? success(resetCount) : failure(firstError);
+		return firstError === undefined
+			? {ok: true, value: updatedCount}
+			: {ok: false, message: firstError};
 	}
-
-	/**
-	 Checks for a file with the given normalized workflow name.
-	 @param name Exact normalized workflow name.
-	 @returns `true` when the workflow file exists, `false` when it does not, or a filesystem message.
-	 */
-	async exists(name: string): Promise<Result<boolean>> {
-		const file = this.validateWorkflowPath(name);
-		if (!file.ok) {
-			return file;
-		}
-
-		try {
-			await access(file.value);
-			return success(true);
-		} catch (error) {
-			return hasErrorCode(error, 'ENOENT')
-				? success(false)
-				: failure(errorMessage(error));
-		}
-	}
-
-	/**
-	 Deletes an existing workflow file without reading or validating its contents.
-	 @param name Exact normalized workflow name.
-	 @returns Success after removal, or a message if the name is invalid, missing, or cannot be removed.
-	 */
-	async delete(name: string): Promise<Result<void>> {
-		const file = this.validateWorkflowPath(name);
-		if (!file.ok) {
-			return file;
-		}
-
-		try {
-			await unlink(file.value);
-			return success(undefined);
-		} catch (error) {
-			return failure(
-				hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'EISDIR')
-					? `Workflow '${name}' was not found.`
-					: errorMessage(error),
-			);
-		}
-	}
-}
-
-/**
-Checks whether a caught error carries a specific Node filesystem error code.
-*/
-function hasErrorCode(error: unknown, code: string): boolean {
-	return error instanceof Error && 'code' in error && error.code === code;
 }

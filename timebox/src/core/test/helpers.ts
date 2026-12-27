@@ -1,8 +1,7 @@
 import {mkdtemp, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type {Workflow, WorkflowInput} from '../workflow.js';
-import type {Result} from '../result.js';
+import type {Result, Workflow, WorkflowInput} from '../workflow-store.js';
 
 /**
 Returns a successful result value and fails the test if the result is an error.
@@ -32,13 +31,17 @@ export async function withTemporaryDirectory<T>(
 /**
 Builds a minimal valid workflow input for command tests.
 */
-export function workflowInput(name: string): WorkflowInput {
+export function workflowInput(
+	name: string,
+	overrides: Partial<WorkflowInput> = {},
+): WorkflowInput {
 	return {
 		name,
 		durationMinutes: 25,
 		apps: [],
 		webUrls: [],
 		files: [],
+		...overrides,
 	};
 }
 

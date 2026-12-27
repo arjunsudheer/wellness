@@ -1,12 +1,18 @@
 import {spawn, type ChildProcess} from 'node:child_process';
+import {constants} from 'node:fs';
+import {access, readdir} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {failure, success, type Result} from '../core/result.js';
+import {ChatOpenAI} from '@langchain/openai';
+import type {Result} from '../core/index.js';
 import {
 	DEFAULT_GEMMA_HF_REPO,
-	resolveLlamaBinaryPath,
+	DEFAULT_LLAMA_DIR_PARTS,
 	resolveLlamaServerConfig,
 	trimTrailingSeparators,
+	type LlamaServerConfig,
 } from './model.js';
 
 const DEFAULT_SERVE_HOST = '0.0.0.0';
@@ -14,33 +20,101 @@ const DEFAULT_SERVE_PORT = '9931';
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const HEALTH_CHECK_TIMEOUT_MS = 1500;
-const MAX_OUTPUT_BYTES = 4000;
 
-export type LlamaServeOptions = {
+export type LlamaServerOptions = {
 	baseUrl?: string;
+	model?: string;
 	binaryPath?: string;
+	cacheDir?: string;
 	hfRepo?: string;
 	host?: string;
 	startupTimeoutMs?: number;
 	pollIntervalMs?: number;
 	fetchImpl?: typeof fetch;
 	spawnImpl?: typeof spawn;
+	accessImpl?: (filePath: string, mode?: number) => Promise<void>;
+	readdirImpl?: (directoryPath: string) => Promise<string[]>;
 };
 
-export type LlamaServeManager = {
+export type LlamaServer = {
 	/**
-	Ensures `llama serve` is reachable, launching it locally when needed.
+	Validates server and model exist, spawning local `llama serve` if needed.
 	*/
 	ensureReady: () => Promise<Result<void>>;
 	/**
-	Stops the managed `llama serve` process if this manager started it.
+	Stops the managed `llama serve` process if this instance started it.
 	*/
 	stop: () => void;
 };
 
 /**
-Checks whether a URL targets the local loopback interface.
-*/
+ Resolves the `llama` CLI binary path from `TIMEBOX_LLAMA_DIR` or `$HOME/llama.cpp/build/bin`.
+ @param environment Environment mapping to read `TIMEBOX_LLAMA_DIR` from.
+ @param home Home directory override for tests.
+ @param platform Platform override controlling `.exe` suffix on Windows.
+ @returns Full path to the `llama` executable.
+ */
+export function resolveLlamaBinaryPath(
+	environment: NodeJS.ProcessEnv = process.env,
+	home: string = os.homedir(),
+	platform: NodeJS.Platform = process.platform,
+): string {
+	const customDirectory = environment['TIMEBOX_LLAMA_DIR']?.trim() ?? '';
+	const installDirectory =
+		customDirectory.length > 0
+			? trimTrailingSeparators(customDirectory, ['/', '\\'])
+			: path.join(home, ...DEFAULT_LLAMA_DIR_PARTS);
+	const executable = platform === 'win32' ? 'llama.exe' : 'llama';
+	return path.join(installDirectory, executable);
+}
+
+/**
+ Resolves the local `llama.cpp` model cache directory.
+ @param environment Environment mapping to read `LLAMA_CACHE` from.
+ @param home Home directory override for tests.
+ @returns Path to the cache directory where downloaded GGUF models are stored.
+ */
+export function resolveLlamaCacheDirectory(
+	environment: NodeJS.ProcessEnv = process.env,
+	home: string = os.homedir(),
+): string {
+	const customCache = environment['LLAMA_CACHE']?.trim() ?? '';
+	return customCache.length > 0
+		? trimTrailingSeparators(customCache, ['/', '\\'])
+		: path.join(home, '.cache', 'llama.cpp');
+}
+
+/**
+ Creates a LangChain `ChatOpenAI` model backed by a local `llama.cpp` `llama serve` endpoint.
+ @param overrides Optional partial overrides merged over environment-resolved defaults.
+ @returns Configured `ChatOpenAI` instance ready for `createAgent`.
+ */
+export function createLlamaCppModel(
+	overrides: Partial<LlamaServerConfig> = {},
+): ChatOpenAI {
+	const resolved = {
+		...resolveLlamaServerConfig(),
+		...overrides,
+	};
+
+	return new ChatOpenAI({
+		model: resolved.model,
+		temperature: resolved.temperature,
+		apiKey: resolved.apiKey,
+		useResponsesApi: false,
+		maxRetries: 1,
+		configuration: {
+			// eslint-disable-next-line @typescript-eslint/naming-convention
+			baseURL: resolved.baseUrl,
+		},
+	});
+}
+
+/**
+ Checks whether a URL targets the local loopback interface.
+ @param rawUrl URL string to inspect.
+ @returns `true` when the hostname is `127.0.0.1`, `localhost`, `::1`, or `[::1]`.
+ */
 export function isLoopbackUrl(rawUrl: string): boolean {
 	try {
 		const {hostname} = new URL(rawUrl);
@@ -51,8 +125,12 @@ export function isLoopbackUrl(rawUrl: string): boolean {
 }
 
 /**
- Builds the `llama serve` argument list for Gemma 4 E2B.
- Binds to `0.0.0.0` by default so the Docker-sandboxed agent can reach it via `host.docker.internal`.
+ Builds the `llama serve` argument list. Binds to `0.0.0.0` so Docker can reach `host.docker.internal`.
+ @param options Optional base URL, Hugging Face repo, and bind host overrides.
+ @param options.baseUrl Endpoint URL whose port is passed to `--port`.
+ @param options.hfRepo Hugging Face repository identifier for `-hf`.
+ @param options.host Bind address passed to `--host`.
+ @returns Argument array to pass to the `llama` executable.
  */
 // eslint-disable-next-line unicorn/name-replacements
 export function buildLlamaServeArgs(
@@ -70,7 +148,7 @@ export function buildLlamaServeArgs(
 			port = parsed.port;
 		}
 	} catch {
-		// Fall back to the default `llama serve` port when the URL is malformed.
+		// Fall back to default port when URL is malformed.
 	}
 
 	return [
@@ -104,17 +182,164 @@ async function isServerHealthy(
 }
 
 /**
- Creates a lifecycle manager that automatically launches and monitors a local
- `llama serve` process when `TIMEBOX_LLM_BASE_URL` points to localhost.
- Reuses an already-running server (without killing it on exit) and skips spawning
- entirely for remote LLM endpoints.
+ Checks that the `llama.cpp` server exists (executable binary for local, or healthy `/health` for remote).
+ @param options Optional endpoint, binary path, and injected `fetch`/`access` implementations.
+ @returns Success if reachable or installed, or an actionable error message if missing.
  */
-export function createLlamaServeManager(
-	options: LlamaServeOptions = {},
-): LlamaServeManager {
+export async function checkServerExists(
+	options: Pick<
+		LlamaServerOptions,
+		'baseUrl' | 'binaryPath' | 'fetchImpl' | 'accessImpl'
+	> = {},
+): Promise<Result<void>> {
 	const baseUrl = trimTrailingSeparators(
 		options.baseUrl ?? resolveLlamaServerConfig().baseUrl,
 	);
+	const fetchImpl = options.fetchImpl ?? fetch;
+
+	if (!isLoopbackUrl(baseUrl)) {
+		return (await isServerHealthy(baseUrl, fetchImpl))
+			? {ok: true, value: undefined}
+			: {
+					ok: false,
+					message: `Could not reach LLM server at ${baseUrl}. Make sure the server is running or check TIMEBOX_LLM_BASE_URL.`,
+				};
+	}
+
+	if (await isServerHealthy(baseUrl, fetchImpl)) {
+		return {ok: true, value: undefined};
+	}
+
+	const binaryPath = options.binaryPath ?? resolveLlamaBinaryPath();
+	const accessImpl = options.accessImpl ?? access;
+	try {
+		await accessImpl(binaryPath, constants.X_OK);
+		return {ok: true, value: undefined};
+	} catch {
+		return {
+			ok: false,
+			message: `llama.cpp server binary not found or not executable at ${binaryPath}. Install llama.cpp, set TIMEBOX_LLAMA_DIR, or rerun ./install.sh.`,
+		};
+	}
+}
+
+/**
+ Checks that the configured model exists (via `/v1/models` if server is up, or local `llama.cpp` cache otherwise).
+ Never installs or downloads the model.
+ @param options Optional endpoint, model name, Hugging Face repo, cache directory, and test doubles.
+ @returns Success if the model is available, or an actionable error message if missing.
+ */
+export async function checkModelExists(
+	options: Pick<
+		LlamaServerOptions,
+		'baseUrl' | 'model' | 'hfRepo' | 'cacheDir' | 'fetchImpl' | 'readdirImpl'
+	> = {},
+): Promise<Result<void>> {
+	const defaults = resolveLlamaServerConfig();
+	const baseUrl = trimTrailingSeparators(options.baseUrl ?? defaults.baseUrl);
+	const model = options.model ?? defaults.model;
+	const hfRepository = options.hfRepo ?? DEFAULT_GEMMA_HF_REPO;
+	const fetchImpl = options.fetchImpl ?? fetch;
+
+	if (await isServerHealthy(baseUrl, fetchImpl)) {
+		try {
+			const response = await fetchImpl(`${baseUrl}/models`, {
+				signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
+			});
+			if (!response.ok) {
+				return {
+					ok: false,
+					message: `Could not verify model '${model}' at ${baseUrl}/models (HTTP ${response.status}).`,
+				};
+			}
+
+			const body = (await response.json()) as {
+				data?: Array<{id?: string}>;
+			};
+			const ids = (body.data ?? [])
+				.map(entry => entry.id ?? '')
+				.filter(id => id.length > 0);
+			const target = model.toLowerCase();
+			const hasModel = ids.some(id => {
+				const lowered = id.toLowerCase();
+				return (
+					lowered === target ||
+					lowered.includes(target) ||
+					hfRepository.toLowerCase().includes(lowered)
+				);
+			});
+			if (!hasModel) {
+				return {
+					ok: false,
+					message: `Model '${model}' was not found on ${baseUrl}. Available models: ${ids.length > 0 ? ids.join(', ') : '(none)'}.`,
+				};
+			}
+
+			return {ok: true, value: undefined};
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			return {
+				ok: false,
+				message: `Could not verify model '${model}' at ${baseUrl}: ${detail}`,
+			};
+		}
+	}
+
+	if (!isLoopbackUrl(baseUrl)) {
+		return {
+			ok: false,
+			message: `Could not reach LLM server at ${baseUrl} to verify model '${model}'.`,
+		};
+	}
+
+	const cacheDirectory = options.cacheDir ?? resolveLlamaCacheDirectory();
+	const readdirImpl = options.readdirImpl ?? readdir;
+	let entries: string[];
+	try {
+		entries = await readdirImpl(cacheDirectory);
+	} catch {
+		return {
+			ok: false,
+			message: `Model '${model}' (${hfRepository}) was not found in ${cacheDirectory}. Download the model or rerun ./install.sh.`,
+		};
+	}
+
+	const needle = model.toLowerCase();
+	const repositorySlug = (hfRepository.split(':', 1)[0] ?? '')
+		.split('/')
+		.at(-1)
+		?.toLowerCase();
+	const isFound = entries.some(entry => {
+		const lowered = entry.toLowerCase();
+		return (
+			lowered.endsWith('.gguf') &&
+			(lowered.includes(needle) ||
+				(repositorySlug !== undefined &&
+					repositorySlug !== '' &&
+					lowered.includes(repositorySlug)))
+		);
+	});
+
+	return isFound
+		? {ok: true, value: undefined}
+		: {
+				ok: false,
+				message: `Model '${model}' (${hfRepository}) was not found in ${cacheDirectory}. Download the model or rerun ./install.sh.`,
+			};
+}
+
+/**
+ Creates an internal `llama.cpp` server manager that validates server & model existence
+ and automatically spawns local `llama serve` when not already running.
+ @param options Optional server configuration and test doubles.
+ @returns Handle with `ensureReady()` and `stop()` methods.
+ */
+export function createLlamaServer(
+	options: LlamaServerOptions = {},
+): LlamaServer {
+	const defaults = resolveLlamaServerConfig();
+	const baseUrl = trimTrailingSeparators(options.baseUrl ?? defaults.baseUrl);
+	const model = options.model ?? defaults.model;
 	const binaryPath = options.binaryPath ?? resolveLlamaBinaryPath();
 	const hfRepository = options.hfRepo ?? DEFAULT_GEMMA_HF_REPO;
 	const host = options.host ?? DEFAULT_SERVE_HOST;
@@ -125,9 +350,6 @@ export function createLlamaServeManager(
 	const spawnImpl = options.spawnImpl ?? spawn;
 
 	let child: ChildProcess | undefined;
-	let outputBuffer = '';
-	let readyPromise: Promise<Result<void>> | undefined;
-	let startupController: AbortController | undefined;
 
 	const stopManagedProcess = () => {
 		const current = child;
@@ -141,160 +363,115 @@ export function createLlamaServeManager(
 		stopManagedProcess();
 	};
 
-	const decoder = new TextDecoder();
-	const appendOutput = (chunk: Uint8Array) => {
-		outputBuffer = (outputBuffer + decoder.decode(chunk, {stream: true})).slice(
-			-MAX_OUTPUT_BYTES,
-		);
-	};
-
-	const formatDetail = () => {
-		const trimmed = outputBuffer.trim();
-		return trimmed.length > 0 ? ` (${trimmed})` : '';
-	};
-
-	const startAndWait = async (signal: AbortSignal): Promise<Result<void>> => {
-		if (signal.aborted) {
-			return failure('llama.cpp startup was cancelled.');
-		}
-
-		if (
-			!isLoopbackUrl(baseUrl) ||
-			(await isServerHealthy(baseUrl, fetchImpl))
-		) {
-			return success(undefined);
-		}
-
-		if (signal.aborted) {
-			return failure('llama.cpp startup was cancelled.');
-		}
-
-		outputBuffer = '';
-		const attempt: {spawnError?: string; exitReason?: string} = {};
-
-		const arguments_ = buildLlamaServeArgs({
-			baseUrl,
-			hfRepo: hfRepository,
-			host,
-		});
-		let spawned: ChildProcess;
-		try {
-			spawned = spawnImpl(binaryPath, arguments_, {
-				stdio: ['ignore', 'pipe', 'pipe'],
-			});
-		} catch (error) {
-			const detail = error instanceof Error ? error.message : String(error);
-			return failure(
-				`Could not start llama.cpp at ${binaryPath}: ${detail}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`,
-			);
-		}
-
-		child = spawned;
-		process.once('exit', onProcessExit);
-
-		spawned.stdout?.on('data', appendOutput);
-		spawned.stderr?.on('data', appendOutput);
-
-		spawned.once('error', error => {
-			attempt.spawnError = `Could not start llama.cpp at ${binaryPath}: ${error.message}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`;
-			if (child !== spawned) {
-				return;
-			}
-
-			child = undefined;
-			process.off('exit', onProcessExit);
-		});
-
-		spawned.once('exit', (code, exitSignal) => {
-			attempt.exitReason =
-				exitSignal === null
-					? `exit code ${String(code ?? 'unknown')}`
-					: `signal ${exitSignal}`;
-			if (child !== spawned) {
-				return;
-			}
-
-			child = undefined;
-			process.off('exit', onProcessExit);
-		});
-
-		const deadline = Date.now() + startupTimeoutMs;
-		while (!signal.aborted && Date.now() < deadline) {
-			if (attempt.spawnError !== undefined) {
-				return failure(attempt.spawnError);
-			}
-
-			if (attempt.exitReason !== undefined) {
-				return failure(
-					`llama.cpp exited unexpectedly (${attempt.exitReason})${formatDetail()}.`,
-				);
-			}
-
-			// eslint-disable-next-line no-await-in-loop -- Health checks must poll sequentially until ready.
-			if (await isServerHealthy(baseUrl, fetchImpl)) {
-				return success(undefined);
-			}
-
-			try {
-				// eslint-disable-next-line no-await-in-loop -- Delay between sequential health-check polls.
-				await sleep(pollIntervalMs, undefined, {signal});
-			} catch {
-				return failure('llama.cpp startup was cancelled.');
-			}
-		}
-
-		if (signal.aborted) {
-			return failure('llama.cpp startup was cancelled.');
-		}
-
-		if (child === spawned) {
-			stopManagedProcess();
-			process.off('exit', onProcessExit);
-		}
-
-		return failure(
-			`Timed out waiting for llama.cpp at ${baseUrl} after ${Math.round(startupTimeoutMs / 1000)}s${formatDetail()}.`,
-		);
-	};
-
 	return {
 		async ensureReady(): Promise<Result<void>> {
-			if (readyPromise) {
-				const previous = await readyPromise;
-				if (!previous.ok) {
-					readyPromise = undefined;
-					return previous;
+			const serverCheck = await checkServerExists({
+				...options,
+				baseUrl,
+				binaryPath,
+				fetchImpl,
+			});
+			if (!serverCheck.ok) {
+				return serverCheck;
+			}
+
+			const modelCheck = await checkModelExists({
+				...options,
+				baseUrl,
+				model,
+				hfRepo: hfRepository,
+				fetchImpl,
+			});
+			if (!modelCheck.ok) {
+				return modelCheck;
+			}
+
+			if (
+				!isLoopbackUrl(baseUrl) ||
+				(await isServerHealthy(baseUrl, fetchImpl))
+			) {
+				return {ok: true, value: undefined};
+			}
+
+			const arguments_ = buildLlamaServeArgs({
+				baseUrl,
+				hfRepo: hfRepository,
+				host,
+			});
+			let spawned: ChildProcess;
+			try {
+				spawned = spawnImpl(binaryPath, arguments_, {
+					stdio: ['ignore', 'ignore', 'ignore'],
+				});
+			} catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				return {
+					ok: false,
+					message: `Could not start llama.cpp at ${binaryPath}: ${detail}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`,
+				};
+			}
+
+			let spawnError: string | undefined;
+			let exitReason: string | undefined;
+			child = spawned;
+			process.once('exit', onProcessExit);
+
+			spawned.once('error', error => {
+				spawnError = `Could not start llama.cpp at ${binaryPath}: ${error.message}.`;
+				if (child !== spawned) {
+					return;
 				}
 
-				if (
-					!isLoopbackUrl(baseUrl) ||
-					(await isServerHealthy(baseUrl, fetchImpl))
-				) {
-					return success(undefined);
+				child = undefined;
+				process.off('exit', onProcessExit);
+			});
+			spawned.once('exit', (code, exitSignal) => {
+				exitReason =
+					exitSignal === null
+						? `exit code ${String(code ?? 'unknown')}`
+						: `signal ${exitSignal}`;
+				if (child !== spawned) {
+					return;
 				}
 
-				readyPromise = undefined;
+				child = undefined;
+				process.off('exit', onProcessExit);
+			});
+
+			const deadline = Date.now() + startupTimeoutMs;
+			while (Date.now() < deadline) {
+				if (spawnError !== undefined) {
+					return {ok: false, message: spawnError};
+				}
+
+				if (exitReason !== undefined) {
+					return {
+						ok: false,
+						message: `llama.cpp exited unexpectedly (${exitReason}).`,
+					};
+				}
+
+				// eslint-disable-next-line no-await-in-loop -- Health checks must poll sequentially until ready.
+				if (await isServerHealthy(baseUrl, fetchImpl)) {
+					return {ok: true, value: undefined};
+				}
+
+				// eslint-disable-next-line no-await-in-loop -- Delay between sequential health-check polls.
+				await sleep(pollIntervalMs);
 			}
 
-			const controller = new AbortController();
-			startupController = controller;
-			const currentPromise = startAndWait(controller.signal);
-			readyPromise = currentPromise;
-			const result = await currentPromise;
-			if (startupController === controller) {
-				startupController = undefined;
+			if (child === spawned) {
+				stopManagedProcess();
+				process.off('exit', onProcessExit);
 			}
 
-			if (readyPromise === currentPromise && !result.ok) {
-				readyPromise = undefined;
-			}
-
-			return result;
+			return {
+				ok: false,
+				message: `Timed out waiting for llama.cpp at ${baseUrl} after ${Math.round(startupTimeoutMs / 1000)}s.`,
+			};
 		},
+
 		stop(): void {
-			startupController?.abort();
-			startupController = undefined;
-			readyPromise = undefined;
 			process.off('exit', onProcessExit);
 			stopManagedProcess();
 		},

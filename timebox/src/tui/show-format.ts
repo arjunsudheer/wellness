@@ -22,15 +22,19 @@ export function formatWorkflow(workflow: Workflow): string {
 }
 
 /**
-Formats workflows grouped by whether they have been run today.
-*/
+ Formats workflows grouped by whether they have been run today.
+ @param workflows List of workflows to group and format.
+ @returns Plain-text status summary.
+ */
 export function formatStatus(workflows: Workflow[]): string {
 	return formatStatusMessage(workflows).text;
 }
 
 /**
-Formats workflows grouped by completion status along with bold section header line indices.
-*/
+ Formats workflows grouped by completion status along with bold section header line indices.
+ @param workflows List of workflows to group and format.
+ @returns Formatted text and bold heading line numbers.
+ */
 export function formatStatusMessage(workflows: Workflow[]): FormattedMessage {
 	return formatGroupedMessage(
 		workflows,
@@ -40,15 +44,19 @@ export function formatStatusMessage(workflows: Workflow[]): FormattedMessage {
 }
 
 /**
-Formats all workflows with full details grouped by whether they have been run today.
-*/
+ Formats all workflows with full details grouped by whether they have been run today.
+ @param workflows List of workflows to format.
+ @returns Plain-text list of workflow details.
+ */
 export function formatWorkflowList(workflows: Workflow[]): string {
 	return formatWorkflowListMessage(workflows).text;
 }
 
 /**
-Formats all workflows with full details along with bold section header line indices.
-*/
+ Formats all workflows with full details along with bold section header line indices.
+ @param workflows List of workflows to format.
+ @returns Formatted text and bold heading line numbers.
+ */
 export function formatWorkflowListMessage(
 	workflows: Workflow[],
 ): FormattedMessage {

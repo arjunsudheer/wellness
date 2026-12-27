@@ -1,8 +1,8 @@
 import process from 'node:process';
-import {createLlamaServeManager} from '../llama-server.js';
+import {createLlamaServer} from '../llama-server.js';
 import {runTimeboxEval} from './eval-runner.js';
 
-const llamaServer = createLlamaServeManager();
+const llamaServer = createLlamaServer();
 
 try {
 	console.log('Ensuring llama.cpp is ready...');
