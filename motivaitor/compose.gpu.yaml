@@ -1,0 +1,26 @@
+# Optional NVIDIA GPU override for llama.cpp (auto-selected by ./install.sh when available).
+# Manual usage: docker compose -f compose.yaml -f compose.gpu.yaml up --build
+services:
+  llama-cpp:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    command:
+      - -m
+      - /models/snapshots/${LLAMA_MODEL_SNAPSHOT:-0314792d7f1f7e229411f620751375812bb9faf2}/${LLAMA_MODEL_FILE:-gemma-4-E2B-it-UD-Q4_K_XL.gguf}
+      - --alias
+      - ${EMBABEL_DEFAULT_LLM:-gemma-4-e2b-it}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --ctx-size
+      - ${LLAMA_CTX_SIZE:-8192}
+      - --n-gpu-layers
+      - "99"
+      - --jinja
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
