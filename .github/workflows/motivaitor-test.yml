@@ -1,0 +1,113 @@
+name: motivAItor Test
+
+on:
+  pull_request:
+    paths:
+      - 'motivaitor/**'
+      - '.github/workflows/motivaitor-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  web-test:
+    name: Web Unit Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: motivaitor/app/web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: motivaitor/app/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests with coverage
+        run: npm run test:coverage
+
+  web-e2e:
+    name: Web E2E Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: motivaitor/app/web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: motivaitor/app/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        run: npm run test:e2e
+
+      - name: Upload Playwright test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: motivaitor/app/web/test-results/
+          retention-days: 7
+
+  api-test:
+    name: API Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: motivaitor/app/api
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: motivaitor/app/api/pom.xml
+
+      - name: Run unit and slice tests
+        run: ./mvnw -B test
+
+      - name: Run Testcontainers integration tests
+        run: ./mvnw -B verify -Pintegration
+
+  agent-test:
+    name: Agent Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: motivaitor/app/agent
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: motivaitor/app/agent/pom.xml
+
+      - name: Run unit tests
+        run: ./mvnw -B test
