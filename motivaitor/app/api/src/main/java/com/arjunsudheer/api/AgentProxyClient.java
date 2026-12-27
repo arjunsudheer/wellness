@@ -2,6 +2,9 @@ package com.arjunsudheer.api;
 
 import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -19,6 +22,8 @@ import com.arjunsudheer.api.dto.ChatResponse;
  */
 @Component
 public class AgentProxyClient {
+
+    private static final Logger log = LoggerFactory.getLogger(AgentProxyClient.class);
 
     private final boolean agentEnabled;
     private final RestClient agentClient;
@@ -63,25 +68,41 @@ public class AgentProxyClient {
      */
     public ChatResponse promptAgent(String prompt, String sessionId) {
         if (!agentEnabled) {
+            log.info("Skipping agent call for session '{}' because agent is disabled.", sessionId);
             throw new ServiceUnavailableException("AI coach is disabled.");
         }
+        String traceId = MDC.get(RequestLoggingFilter.MDC_TRACE_ID);
+        long startNanos = System.nanoTime();
+        log.info("Forwarding prompt to agent for session '{}' (promptChars={})", sessionId, prompt.length());
         try {
-            ChatResponse response = agentClient.post()
-                    .uri("/promptAgent")
+            var spec = agentClient.post().uri("/promptAgent");
+            if (traceId != null && !traceId.isBlank()) {
+                spec = spec.header(RequestLoggingFilter.TRACE_HEADER, traceId);
+            }
+            ChatResponse response = spec
                     .body(new ChatRequest(prompt, sessionId))
                     .retrieve()
                     .body(ChatResponse.class);
+            long durationMs = (System.nanoTime() - startNanos) / 1_000_000L;
             if (response == null) {
+                log.warn("Agent returned empty body for session '{}' after {}ms", sessionId, durationMs);
                 throw new ServiceUnavailableException("Your AI coach returned an empty response. Please try again.");
             }
+            log.info("Agent responded for session '{}' in {}ms (responseChars={})",
+                    sessionId, durationMs, response.response() == null ? 0 : response.response().length());
             return response;
         } catch (RestClientResponseException ex) {
+            long durationMs = (System.nanoTime() - startNanos) / 1_000_000L;
             String message = extractErrorMessage(ex, "Your AI coach is unavailable right now. Please try again.");
+            log.warn("Agent returned HTTP {} for session '{}' after {}ms: {}",
+                    ex.getStatusCode().value(), sessionId, durationMs, message);
             if (ex.getStatusCode().is4xxClientError()) {
                 throw new BadRequestException(message);
             }
             throw new ServiceUnavailableException(message);
         } catch (RestClientException ex) {
+            long durationMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            log.warn("Could not reach agent for session '{}' after {}ms: {}", sessionId, durationMs, ex.getMessage());
             throw new ServiceUnavailableException("Could not reach your AI coach. Please try again.");
         }
     }

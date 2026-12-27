@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,6 +26,7 @@ import com.arjunsudheer.api.dto.UpdateToDoListRequest;
 @Service
 public class ToDoService {
 
+    private static final Logger log = LoggerFactory.getLogger(ToDoService.class);
     static final int DEFAULT_GROUP_ID = 0;
     private static final Set<String> VALID_STATUSES = Set.of("Active", "Completed", "Overdue");
 
@@ -81,7 +84,9 @@ public class ToDoService {
                 : request.name().trim();
 
         try {
-            return repository.createGroup(name);
+            ToDoListDto created = repository.createGroup(name);
+            log.info("Created list id={} name='{}'", created.id(), created.name());
+            return created;
         } catch (DuplicateKeyException ex) {
             throw new ConflictException("A list named '" + name + "' already exists.");
         }
@@ -111,6 +116,7 @@ public class ToDoService {
             if (updated == 0) {
                 throw new NotFoundException("To-Do Group not found.");
             }
+            log.info("Renamed list id={} to name='{}'", request.id(), name);
             return new ToDoListDto(request.id(), name);
         } catch (DuplicateKeyException ex) {
             throw new ConflictException("A list named '" + name + "' already exists.");
@@ -133,6 +139,7 @@ public class ToDoService {
         if (deleted == 0) {
             throw new NotFoundException("To-Do Group not found.");
         }
+        log.info("Deleted list id={}", id);
     }
 
     /**
@@ -164,7 +171,10 @@ public class ToDoService {
                 : validateStatus(request.status());
 
         try {
-            return repository.createItem(name, dueDate, status, request.belongsTo());
+            ToDoItemDto created = repository.createItem(name, dueDate, status, request.belongsTo());
+            log.info("Created task id={} name='{}' due={} status={} listId={}",
+                    created.id(), created.name(), created.date(), created.status(), created.belongsTo());
+            return created;
         } catch (DuplicateKeyException ex) {
             throw new ConflictException("A task named '" + name + "' already exists.");
         }
@@ -189,8 +199,11 @@ public class ToDoService {
         String status = validateStatus(request.status());
 
         try {
-            return repository.updateItem(request.id(), name, dueDate, status)
+            ToDoItemDto updated = repository.updateItem(request.id(), name, dueDate, status)
                     .orElseThrow(() -> new NotFoundException("To-Do List item not found."));
+            log.info("Updated task id={} name='{}' due={} status={}",
+                    updated.id(), updated.name(), updated.date(), updated.status());
+            return updated;
         } catch (DuplicateKeyException ex) {
             throw new ConflictException("A task named '" + name + "' already exists.");
         }
@@ -218,6 +231,7 @@ public class ToDoService {
         if (deleted == 0) {
             throw new NotFoundException("To-Do List item not found.");
         }
+        log.info("Deleted task id={}", id);
     }
 
     /**
@@ -232,7 +246,9 @@ public class ToDoService {
         if (groupId != null && !repository.groupExists(groupId)) {
             throw new NotFoundException("To-Do Group not found.");
         }
-        return repository.deleteCompletedItems(groupId);
+        int deletedCount = repository.deleteCompletedItems(groupId);
+        log.info("Deleted {} completed task(s) (listId={})", deletedCount, groupId == null ? "all" : groupId);
+        return deletedCount;
     }
 
     // Trims accepted values so leading/trailing whitespace cannot create near-duplicate DB entries.

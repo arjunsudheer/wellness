@@ -100,6 +100,8 @@ public class DailyCheckInService {
             }
             CheckInResponse generated = buildCheckIn(today);
             cachedCheckIn.set(generated);
+            log.info("Generated daily check-in for {} (incomplete={}, overdue={})",
+                    today, generated.incompleteCount(), generated.overdueCount());
             return generated;
         }
     }

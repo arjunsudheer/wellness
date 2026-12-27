@@ -87,6 +87,8 @@ All settings are optional and live in `motivaitor/.env` (created from [`.env.exa
 | `APP_CHECKIN_CRON` | `0 0 17 * * *` | Cron expression for the daily check-in prompt (default: 5:00 PM). |
 | `APP_CHECKIN_ZONE` | `America/Los_Angeles` | Timezone used for the daily check-in clock and schedule. |
 | `APP_CHECKIN_HOUR` | `17` | Hour (24h) after which the check-in is available on load/poll. |
+| `APP_LOG_DIR` | `./logs` | Host directory mounted into `api` for persistent log storage (`info.log`, `error.log`, `traces.log` alongside `compose.yaml` and `.env`). |
+| `APP_LOGGING_ENABLED` | `true` | Enables shipping sandboxed Embabel agent traces over `agent_net` to `api`'s `POST /logs` endpoint. |
 
 ## Using motivAItor
 
@@ -175,3 +177,18 @@ PostgreSQL data is persisted in the named `postgres_data` volume. On first start
 ### Core API & frontend behavior
 
 The API uses Java 25 record DTOs, HikariCP-backed `JdbcClient`, transactional service validation, and `@RestControllerAdvice` error mapping (`400`, `404`, `409`, `503`). If the sandboxed `agent` or `llama-cpp` is unreachable, `/ai-chat` returns `503` while task CRUD continues unaffected. The frontend is a local-only React 19 + Vite 7 SPA (no authentication layer) with inline debounced edits and persistent dark/light theme selection.
+
+### Split logging & agent traces
+
+Frontend, backend, and Embabel agent-trace logs are written into three rolling log files inside `motivaitor/logs/` (10 MB max per file, 7 days history, 50 MB total cap per stream) alongside `compose.yaml` and `.env`. Using a dedicated `logs/` bind mount lets Logback rotate files safely without Docker single-file mount errors and avoids exposing `.env` to containers.
+
+- **`motivaitor/logs/info.log`:** `INFO` (and lower) logs from the backend and frontend (excluding `WARN`/`ERROR` and agent traces).
+- **`motivaitor/logs/error.log`:** `WARN` and `ERROR` logs from backend, frontend, and agent.
+- **`motivaitor/logs/traces.log`:** All agent trace events (`source=agent`, all severity levels so failed traces stay intact).
+
+Sources:
+- **Backend (`app/api`):** `RequestLoggingFilter` assigns/propagates `X-Trace-Id`, sets MDC context (`source=backend`, `traceId`), and logs HTTP requests, mutations, scheduler runs, agent proxy calls, and errors.
+- **Agent (`app/agent`):** A per-invocation `AgentTraceListener` (`AgenticEventListener`) captures Embabel lifecycle, planning, actions, LLM requests/responses/retries/failures, tool loops, tool calls/outcomes, goal achievements, and token usage. `AgentTraceShipper` ships trace events asynchronously over `agent_net` to `api`'s `POST /logs` endpoint so the agent sandbox needs no host filesystem mount.
+- **Frontend (`app/web`):** `src/lib/logger.ts` buffers UI events, API errors, chat turns, daily check-in polls, and global `window.error`/`unhandledrejection` events, flushing them asynchronously to `POST /logs` (using `navigator.sendBeacon` on `pagehide`).
+
+Each line includes ISO-8601 timestamp, level, `[backend|frontend|agent]`, logger name, optional `[traceId]` and `[session=...]`, and sanitized single-line message.

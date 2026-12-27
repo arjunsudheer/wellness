@@ -11,6 +11,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
@@ -30,6 +33,7 @@ import com.embabel.agent.api.annotation.LlmTool;
 @Component
 public class ToDoTools {
 
+    private static final Logger log = LoggerFactory.getLogger(ToDoTools.class);
     private static final String DEFAULT_GROUP_NAME = "My Tasks";
     private static final int DEFAULT_GROUP_ID = 0;
     private static final Set<String> VALID_STATUSES = Set.of("Active", "Completed", "Overdue");
@@ -336,6 +340,14 @@ public class ToDoTools {
         return RestClient.builder()
                 .baseUrl(apiBaseUrl)
                 .requestFactory(factory)
+                .requestInterceptor((request, body, execution) -> {
+                    String traceId = MDC.get("traceId");
+                    if (traceId != null && !traceId.isBlank()) {
+                        request.getHeaders().set("X-Trace-Id", traceId);
+                    }
+                    log.debug("Tool HTTP {} {}", request.getMethod(), request.getURI());
+                    return execution.execute(request, body);
+                })
                 .build();
     }
 

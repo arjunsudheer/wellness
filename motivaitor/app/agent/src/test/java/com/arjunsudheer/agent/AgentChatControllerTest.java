@@ -1,5 +1,7 @@
 package com.arjunsudheer.agent;
 
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -25,10 +27,11 @@ class AgentChatControllerTest {
 
     @Test
     void promptAgentReturnsOkResponseOnSuccess() throws Exception {
-        when(coachInvocationService.promptAgent("Help me plan", "s1"))
+        when(coachInvocationService.promptAgent("Help me plan", "s1", "trace-123"))
                 .thenReturn(new PromptResult.Ok("Start with one small step."));
 
         mockMvc.perform(post("/promptAgent")
+                        .header("X-Trace-Id", "trace-123")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"prompt\":\"Help me plan\",\"sessionId\":\"s1\"}"))
                 .andExpect(status().isOk())
@@ -38,7 +41,7 @@ class AgentChatControllerTest {
 
     @Test
     void promptAgentReturns400OnInvalidRequest() throws Exception {
-        when(coachInvocationService.promptAgent("  ", null))
+        when(coachInvocationService.promptAgent(eq("  "), eq(null), anyString()))
                 .thenReturn(new PromptResult.InvalidRequest("Prompt is required."));
 
         mockMvc.perform(post("/promptAgent")
@@ -50,7 +53,7 @@ class AgentChatControllerTest {
 
     @Test
     void promptAgentReturns503WithCleanedErrorWhenUnavailable() throws Exception {
-        when(coachInvocationService.promptAgent("Help me plan", "s1"))
+        when(coachInvocationService.promptAgent(eq("Help me plan"), eq("s1"), anyString()))
                 .thenReturn(new PromptResult.Unavailable("AI coach is currently disabled."));
 
         mockMvc.perform(post("/promptAgent")

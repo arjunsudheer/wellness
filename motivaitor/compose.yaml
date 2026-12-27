@@ -36,12 +36,14 @@ services:
       APP_CHECKIN_ZONE: ${APP_CHECKIN_ZONE:-America/Los_Angeles}
       APP_CHECKIN_HOUR: ${APP_CHECKIN_HOUR:-17}
       APP_STATUS_REFRESH_CRON: ${APP_STATUS_REFRESH_CRON:-0 0 0 * * *}
+      APP_LOG_PATH: /app/logs
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     ports:
       - "${API_PORT:-8080}:8080"
     volumes:
       - ./app/api/src:/app/src
       - ./app/api/pom.xml:/app/pom.xml
+      - ${APP_LOG_DIR:-./logs}:/app/logs
       - api_m2_cache:/root/.m2
     networks:
       - edge_net
@@ -70,6 +72,7 @@ services:
       LLAMA_CPP_API_KEY: ${LLAMA_CPP_API_KEY:-not-required}
       EMBABEL_CUSTOM_MODELS: ${EMBABEL_CUSTOM_MODELS:-gemma-4-e2b-it}
       APP_CHECKIN_ZONE: ${APP_CHECKIN_ZONE:-America/Los_Angeles}
+      APP_LOGGING_ENABLED: ${APP_LOGGING_ENABLED:-true}
     volumes:
       - ./app/agent/src:/app/src
       - ./app/agent/pom.xml:/app/pom.xml

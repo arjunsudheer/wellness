@@ -25,6 +25,7 @@ import {
   type TodoElement,
 } from './lib/api'
 import { statusForTask } from './lib/dates'
+import { logError, logInfo } from './lib/logger'
 
 type TaskSectionProps = {
   title: string
@@ -128,6 +129,7 @@ export default function App() {
     setTheme(next)
     window.localStorage.setItem('motivaitor-theme', next)
     document.documentElement.dataset.theme = next
+    logInfo('web.app', `Theme changed to ${next}`, { event: 'theme.change' })
   }, [])
 
   const loadListAndTasks = useCallback(async (listId: number) => {
@@ -145,6 +147,7 @@ export default function App() {
       setErrorMessage('')
     } catch (error) {
       console.error('Unable to load tasks:', error)
+      logError('web.app', `Unable to load listId=${listId}`, error, { event: 'tasks.load.failed' })
       setErrorMessage('Could not connect to your workspace. Check that the API is running, then try again.')
     } finally {
       setIsLoading(false)
@@ -172,9 +175,11 @@ export default function App() {
       const created = await createToDoList(name)
       setTodoLists((current) => new Map(current).set(created.id, created.name))
       setErrorMessage('')
+      logInfo('web.app', `Created list id=${created.id} name='${created.name}'`, { event: 'list.created' })
       return true
     } catch (error) {
       console.error('Unable to add list:', error)
+      logError('web.app', `Unable to create list '${name}'`, error, { event: 'list.create.failed' })
       setErrorMessage('Could not create that list. Please try again.')
       return false
     }
@@ -195,9 +200,11 @@ export default function App() {
           setTodoItems((current) => current.filter((item) => item.belongsTo !== id))
         }
         setErrorMessage('')
+        logInfo('web.app', `Deleted list id=${id}`, { event: 'list.deleted' })
         return true
       } catch (error) {
         console.error('Unable to delete list:', error)
+        logError('web.app', `Unable to delete list id=${id}`, error, { event: 'list.delete.failed' })
         setErrorMessage('Could not delete that list. Please try again.')
         return false
       }
@@ -219,8 +226,12 @@ export default function App() {
       await deleteCompletedToDoItems(activeList)
       setTodoItems((current) => current.filter((task) => task.status !== 'Completed'))
       setErrorMessage('')
+      logInfo('web.app', `Cleared completed tasks in listId=${activeList}`, { event: 'tasks.completed.cleared' })
     } catch (error) {
       console.error('Unable to delete completed tasks:', error)
+      logError('web.app', `Unable to delete completed tasks in listId=${activeList}`, error, {
+        event: 'tasks.clear.failed',
+      })
       setErrorMessage('Could not clear completed tasks. Please try again.')
     }
   }, [activeList])
@@ -241,9 +252,13 @@ export default function App() {
         setShowAddTaskPopup(false)
         setNewTaskName('')
         setNewTaskDate('')
+        logInfo('web.app', `Created task '${name}' due=${newTaskDate} listId=${activeList}`, {
+          event: 'task.created',
+        })
         await loadListAndTasks(activeList)
       } catch (error) {
         console.error('Unable to add task:', error)
+        logError('web.app', `Unable to create task '${name}'`, error, { event: 'task.create.failed' })
         setErrorMessage('Could not save your task. Please try again.')
       }
     },
@@ -266,8 +281,12 @@ export default function App() {
           ),
         )
         setErrorMessage('')
+        logInfo('web.app', `Updated task id=${id} status=${nextStatus} due=${date}`, {
+          event: 'task.updated',
+        })
       } catch (error) {
         console.error('Unable to update task:', error)
+        logError('web.app', `Unable to update task id=${id}`, error, { event: 'task.update.failed' })
         setErrorMessage('Could not update your task. Please try again.')
       }
     },

@@ -1,5 +1,6 @@
 package com.arjunsudheer.api;
 
+import org.slf4j.MDC;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -53,6 +54,11 @@ public class AIChatController {
             throw new BadRequestException("Prompt is required.");
         }
         String sessionId = AgentProxyClient.normalizeSessionId(request.sessionId());
-        return ResponseEntity.ok(agentProxyClient.promptAgent(request.prompt().trim(), sessionId));
+        MDC.put("sessionId", sessionId);
+        try {
+            return ResponseEntity.ok(agentProxyClient.promptAgent(request.prompt().trim(), sessionId));
+        } finally {
+            MDC.remove("sessionId");
+        }
     }
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FiMessageSquare, FiSend, FiX } from 'react-icons/fi'
 import { extractApiError, fetchDailyCheckIn, sendChatMessage } from '../lib/api'
+import { logError, logInfo, logWarn } from '../lib/logger'
 
 type AIChatWindowProps = {
   open: boolean
@@ -66,15 +67,22 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
       if (lastShownDate === payload.date) return
 
       window.localStorage.setItem(LAST_CHECKIN_KEY, payload.date)
+      logInfo('web.ai-chat', `Daily check-in received for ${payload.date}`, {
+        event: 'checkin.received',
+        sessionId,
+      })
       setMessages((current) => [
         ...current,
         { id: crypto.randomUUID(), sender: 'ai', text: payload.response! },
       ])
       onOpenChangeRef.current(true)
-    } catch {
-      // Silently ignore check-in polling errors when AI agent/LLM is offline
+    } catch (error) {
+      logWarn('web.ai-chat', `Daily check-in poll failed: ${error instanceof Error ? error.message : String(error)}`, {
+        event: 'checkin.poll.failed',
+        sessionId,
+      })
     }
-  }, [])
+  }, [sessionId])
 
   useEffect(() => {
     void checkDailyCheckIn()
@@ -94,8 +102,17 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
     ])
     setInput('')
     setIsSending(true)
+    const startedAt = Date.now()
+    logInfo('web.ai-chat', `Sending chat prompt (chars=${prompt.length})`, {
+      event: 'chat.send',
+      sessionId,
+    })
     try {
       const reply = await sendChatMessage(prompt, sessionId)
+      logInfo('web.ai-chat', `Chat reply received in ${Date.now() - startedAt}ms (reload=${Boolean(reply.reload)})`, {
+        event: 'chat.response',
+        sessionId,
+      })
       setMessages((current) => [
         ...current,
         { id: crypto.randomUUID(), sender: 'ai', text: reply.response },
@@ -103,6 +120,10 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
       if (reply.reload) await onReload()
     } catch (error) {
       console.error('AI chat request failed:', error)
+      logError('web.ai-chat', `Chat request failed after ${Date.now() - startedAt}ms`, error, {
+        event: 'chat.failed',
+        sessionId,
+      })
       const message = extractApiError(error, 'I could not reach your AI coach. Please try again.')
       setMessages((current) => [
         ...current,

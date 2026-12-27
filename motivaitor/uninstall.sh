@@ -45,6 +45,7 @@ if [ "$purge" = true ]; then
   echo "[motivAItor] Removing motivaitor/.env and local build/test artifacts..."
   rm -f "$script_dir/.env"
   rm -rf \
+    "$script_dir/logs" \
     "$script_dir/app/api/target" \
     "$script_dir/app/agent/target" \
     "$script_dir/app/web/dist" \

@@ -39,6 +39,7 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedOrigins(allowedOrigins)
                 .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
+                .exposedHeaders(RequestLoggingFilter.TRACE_HEADER)
                 .allowCredentials(true);
     }
 }

@@ -119,7 +119,9 @@ describe('AIChatWindow', () => {
 
     try {
       vi.mocked(axios.post).mockResolvedValue(response({ response: 'Reply ok', reload: false }))
-      vi.mocked(axios.get).mockRejectedValue(new Error('offline'))
+      vi.mocked(axios.get)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockRejectedValueOnce('raw failure')
 
       const onOpenChange = vi.fn()
       render(<AIChatWindow open onOpenChange={onOpenChange} onReload={vi.fn()} />)
