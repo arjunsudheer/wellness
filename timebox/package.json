@@ -1,0 +1,50 @@
+{
+	"name": "timebox",
+	"version": "0.0.0",
+	"private": true,
+	"license": "MIT",
+	"type": "module",
+	"exports": "./dist/core/index.js",
+	"bin": {
+		"timebox": "./dist/tui/cli.js"
+	},
+	"sideEffects": false,
+	"engines": {
+		"node": ">=24.15.0"
+	},
+	"scripts": {
+		"build": "tsc",
+		"dev": "tsc --watch",
+		"start": "node dist/tui/cli.js",
+		"eval": "npm run build && node dist/agent/eval/run-eval.js",
+		"lint": "xo",
+		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/agent/test/*.test.js dist-test/tui/test/*.test.js"
+	},
+	"files": [
+		"dist"
+	],
+	"dependencies": {
+		"@langchain/core": "^1.5.7",
+		"@langchain/openai": "^1.9.1",
+		"ink": "^8.0.0",
+		"langchain": "^1.6.14",
+		"react": "^19.3.1",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@sindresorhus/tsconfig": "^9.0.0",
+		"@types/node": "^26.6.12",
+		"@types/react": "^19.3.4",
+		"@vdemedes/prettier-config": "^2.0.1",
+		"eslint": "^10.17.0",
+		"eslint-config-xo-react": "^0.35.0",
+		"eslint-plugin-react-hooks": "^7.1.1",
+		"prettier": "^3.10.3",
+		"typescript": "^6.0.3",
+		"xo": "^5.0.1"
+	},
+	"overrides": {
+		"katex": "^0.18.2"
+	},
+	"prettier": "@vdemedes/prettier-config"
+}

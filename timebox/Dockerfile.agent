@@ -1,0 +1,21 @@
+FROM node:24-slim AS build
+WORKDIR /app
+
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci
+
+COPY src ./src
+RUN npm run build
+
+FROM node:24-slim AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+COPY --from=build /app/dist/core ./dist/core
+COPY --from=build /app/dist/agent ./dist/agent
+
+USER node
+ENTRYPOINT ["node", "dist/agent/sandbox-worker.js"]
