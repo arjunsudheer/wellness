@@ -30,6 +30,15 @@ function runSandboxWorker(): void {
 
 	const agent = createTimeboxAgent({
 		tools: createRemoteWorkflowTools(callRemoteTool),
+		onTrace(event) {
+			writeProtocolMessage(process.stdout, {
+				type: 'trace',
+				traceId: event.traceId,
+				event: event.event,
+				...(event.level !== undefined && {level: event.level}),
+				...(event.fields !== undefined && {fields: {...event.fields}}),
+			});
+		},
 	});
 
 	const input = readline.createInterface({

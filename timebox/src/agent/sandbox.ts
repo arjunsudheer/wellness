@@ -3,7 +3,14 @@ import {randomUUID} from 'node:crypto';
 import process from 'node:process';
 import readline from 'node:readline';
 import type {Writable} from 'node:stream';
-import type {Result, WorkflowRunner, WorkflowStore} from '../core/index.js';
+import {
+	createNoopLogger,
+	type LogLevel,
+	type Result,
+	type TimeboxLogger,
+	type WorkflowRunner,
+	type WorkflowStore,
+} from '../core/index.js';
 import type {TimeboxAgent} from './agent.js';
 import {
 	createLlamaServer,
@@ -37,7 +44,14 @@ Messages sent from the sandboxed agent worker back to the trusted host TUI over 
 */
 export type WorkerToHostMessage =
 	| {type: 'tool_call'; id: string; name: string; args: Record<string, unknown>}
-	| {type: 'response'; id: string; ok: boolean; text: string};
+	| {type: 'response'; id: string; ok: boolean; text: string}
+	| {
+			type: 'trace';
+			traceId: string;
+			event: string;
+			level?: LogLevel;
+			fields?: Record<string, unknown>;
+	  };
 
 /**
  Writes one newline-delimited JSON protocol frame to a stream.
@@ -95,7 +109,36 @@ export function parseWorkerMessage(
 	line: string,
 ): WorkerToHostMessage | undefined {
 	const parsed = parseRecord(line);
-	if (!parsed || typeof parsed['id'] !== 'string') {
+	if (!parsed) {
+		return undefined;
+	}
+
+	if (
+		parsed['type'] === 'trace' &&
+		typeof parsed['traceId'] === 'string' &&
+		typeof parsed['event'] === 'string'
+	) {
+		const {level: rawLevel, fields} = parsed;
+		const level =
+			rawLevel === 'info' || rawLevel === 'error' ? rawLevel : undefined;
+		if (rawLevel !== undefined && level === undefined) {
+			return undefined;
+		}
+
+		if (fields !== undefined && !isRecord(fields)) {
+			return undefined;
+		}
+
+		return {
+			type: 'trace',
+			traceId: parsed['traceId'],
+			event: parsed['event'],
+			...(level !== undefined && {level}),
+			...(fields !== undefined && {fields}),
+		};
+	}
+
+	if (typeof parsed['id'] !== 'string') {
 		return undefined;
 	}
 
@@ -155,6 +198,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export type TimeboxAgentSessionOptions = {
 	store: WorkflowStore;
 	runner: WorkflowRunner;
+	logger?: TimeboxLogger;
 	image?: string;
 	modelConfig?: Partial<LlamaServerConfig>;
 	llamaServer?: LlamaServer;
@@ -247,11 +291,13 @@ export function createTimeboxAgentSession(
 		...resolveLlamaServerConfig(),
 		...options.modelConfig,
 	};
+	const logger = options.logger ?? createNoopLogger();
 	const llamaServer =
 		options.llamaServer ??
 		createLlamaServer({
 			baseUrl: modelConfig.baseUrl,
 			model: modelConfig.model,
+			logger,
 		});
 	const tools = createWorkflowTools({
 		store: options.store,
@@ -315,12 +361,21 @@ export function createTimeboxAgentSession(
 		let spawned: ChildProcessWithoutNullStreams;
 		try {
 			spawned = spawn(command, arguments_, {stdio: ['pipe', 'pipe', 'pipe']});
+			logger.info('agent', 'sandbox.spawn', {
+				command,
+				image,
+				baseUrl: modelConfig.baseUrl,
+				model: modelConfig.model,
+			});
 		} catch (error) {
 			const detail = error instanceof Error ? error.message : String(error);
-			return {
-				ok: false,
-				message: `Could not start sandboxed agent (${command}): ${detail}`,
-			};
+			const message = `Could not start sandboxed agent (${command}): ${detail}`;
+			logger.error('agent', 'sandbox.spawn.failed', {
+				command,
+				image,
+				error: detail,
+			});
+			return {ok: false, message};
 		}
 
 		child = spawned;
@@ -346,9 +401,43 @@ export function createTimeboxAgentSession(
 				return;
 			}
 
+			if (message.type === 'trace') {
+				logger.trace({
+					traceId: message.traceId,
+					event: message.event,
+					...(message.level !== undefined && {level: message.level}),
+					...(message.fields !== undefined && {fields: message.fields}),
+				});
+				if (message.level === 'error') {
+					logger.error('agent', message.event, {
+						traceId: message.traceId,
+						...message.fields,
+					});
+				}
+
+				return;
+			}
+
 			if (message.type === 'tool_call') {
+				const toolStart = Date.now();
 				void executeWorkflowTool(tools, message.name, message.args).then(
 					result => {
+						const durationMs = Date.now() - toolStart;
+						if (result.ok) {
+							logger.info('agent', 'sandbox.tool_call', {
+								id: message.id,
+								tool: message.name,
+								durationMs,
+							});
+						} else {
+							logger.error('agent', 'sandbox.tool_call.failed', {
+								id: message.id,
+								tool: message.name,
+								durationMs,
+								error: result.message,
+							});
+						}
+
 						if (child === spawned) {
 							writeProtocolMessage(spawned.stdin, {
 								type: 'tool_result',
@@ -381,6 +470,11 @@ export function createTimeboxAgentSession(
 			const hint = isDocker
 				? `Could not start Docker sandbox (image: ${image}). Ensure Docker is installed and running, and build the image with: docker build -f Dockerfile.agent -t ${image} .`
 				: `Could not start sandbox worker (${command}): ${error.message}`;
+			logger.error('agent', 'sandbox.error', {
+				command,
+				image,
+				error: error.message,
+			});
 			cleanupProcess();
 			process.off('exit', onProcessExit);
 			rejectAllPending(hint);
@@ -394,14 +488,27 @@ export function createTimeboxAgentSession(
 			cleanupProcess();
 			process.off('exit', onProcessExit);
 			if (pending.size > 0) {
-				rejectAllPending(
-					formatSandboxFailure(
-						`Sandboxed agent exited unexpectedly (${why}).` +
-							(command === 'docker'
-								? ` Make sure image '${image}' is built.`
-								: ''),
-					),
+				const reason = formatSandboxFailure(
+					`Sandboxed agent exited unexpectedly (${why}).` +
+						(command === 'docker'
+							? ` Make sure image '${image}' is built.`
+							: ''),
 				);
+				logger.error('agent', 'sandbox.exit.unexpected', {
+					command,
+					code,
+					signal,
+					error: reason,
+				});
+				rejectAllPending(reason);
+			} else {
+				const stderr = stderrBuffer.trim();
+				logger.info('agent', 'sandbox.exit', {
+					command,
+					code,
+					signal,
+					...(stderr.length > 0 && {stderr}),
+				});
 			}
 		});
 
@@ -443,6 +550,10 @@ export function createTimeboxAgentSession(
 						}
 
 						pending.delete(id);
+						logger.error('agent', 'sandbox.timeout', {
+							id,
+							timeoutMs: requestTimeoutMs,
+						});
 						resolve({
 							ok: false,
 							message: `Sandboxed agent timed out after ${Math.round(requestTimeoutMs / 1000)}s.`,
@@ -462,6 +573,7 @@ export function createTimeboxAgentSession(
 		},
 
 		dispose(): void {
+			logger.info('agent', 'sandbox.dispose');
 			process.off('exit', onProcessExit);
 			stopContainer();
 			llamaServer.stop();

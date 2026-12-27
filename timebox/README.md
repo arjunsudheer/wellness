@@ -54,6 +54,7 @@ All settings are optional and can be passed to `./install.sh` or set in your she
 | Variable                  | Default                     | Description                                                                                                                                           |
 | ------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `TIMEBOX_DATA_DIR`        | `~/.timebox/workflows`      | Directory where workflow JSON files are stored.                                                                                                       |
+| `TIMEBOX_LOG_DIR`         | `~/.timebox/logs`           | Directory where `info.log`, `error.log`, and `traces.log` are written.                                                                                |
 | `TIMEBOX_LLAMA_DIR`       | `$HOME/llama.cpp/build/bin` | Directory containing the `llama` binary.                                                                                                              |
 | `TIMEBOX_AGENT_IMAGE`     | `timebox-agent:latest`      | Docker image tag used for the sandboxed agent.                                                                                                        |
 | `TIMEBOX_LLM_BASE_URL`    | `http://127.0.0.1:9931/v1`  | OpenAI-compatible server URL. Non-localhost URLs skip launching a local `llama serve` process (and skip the local `llama.cpp` check in `install.sh`). |
@@ -139,6 +140,16 @@ When `TIMEBOX_LLM_BASE_URL` points to localhost, `timebox` automatically launche
 ### App launching & WSL support
 
 Workflow actions launch detached via OS-native commands (`open` on macOS, `xdg-open` on Linux, `explorer.exe` on Windows) before the countdown timer starts. Inside WSL, Timebox launches apps, URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux paths with `wslpath -w`. Because of that, WSL users should specify Windows executable names on `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
+
+### Logging
+
+Timebox writes structured logs into three separate files under `~/.timebox/logs/` (or `$TIMEBOX_LOG_DIR` if set):
+
+- `info.log` — informational lifecycle and operational events from `frontend`, `backend`, and `agent`
+- `error.log` — errors and failures from `frontend`, `backend`, and `agent`
+- `traces.log` — correlated agent execution traces (`prompt.start`, `llm.request`, `tool.call.request`, `tool.call.response`, `llm.response`, `prompt.complete`, and trace errors)
+
+Because the agent runs inside a read-only Docker container without host mounts, the worker streams trace frames back to the host over its existing `stdio` NDJSON protocol so all three files are written safely on the host.
 
 ### Terminal UI behavior
 

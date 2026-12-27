@@ -6,7 +6,11 @@ import path from 'node:path';
 import process from 'node:process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {ChatOpenAI} from '@langchain/openai';
-import type {Result} from '../core/index.js';
+import {
+	createNoopLogger,
+	type Result,
+	type TimeboxLogger,
+} from '../core/index.js';
 import {
 	DEFAULT_GEMMA_HF_REPO,
 	DEFAULT_LLAMA_DIR_PARTS,
@@ -30,6 +34,7 @@ export type LlamaServerOptions = {
 	host?: string;
 	startupTimeoutMs?: number;
 	pollIntervalMs?: number;
+	logger?: TimeboxLogger;
 	fetchImpl?: typeof fetch;
 	spawnImpl?: typeof spawn;
 	accessImpl?: (filePath: string, mode?: number) => Promise<void>;
@@ -348,15 +353,19 @@ export function createLlamaServer(
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 	const fetchImpl = options.fetchImpl ?? fetch;
 	const spawnImpl = options.spawnImpl ?? spawn;
+	const logger = options.logger ?? createNoopLogger();
 
 	let child: ChildProcess | undefined;
 
 	const stopManagedProcess = () => {
 		const current = child;
 		child = undefined;
-		if (current?.exitCode === null && !current.killed) {
-			current.kill('SIGTERM');
+		if (current?.exitCode !== null || current.killed) {
+			return;
 		}
+
+		logger.info('agent', 'llama.stop', {baseUrl, model});
+		current.kill('SIGTERM');
 	};
 
 	const onProcessExit = () => {
@@ -372,6 +381,11 @@ export function createLlamaServer(
 				fetchImpl,
 			});
 			if (!serverCheck.ok) {
+				logger.error('agent', 'llama.server_check.failed', {
+					baseUrl,
+					model,
+					error: serverCheck.message,
+				});
 				return serverCheck;
 			}
 
@@ -383,6 +397,11 @@ export function createLlamaServer(
 				fetchImpl,
 			});
 			if (!modelCheck.ok) {
+				logger.error('agent', 'llama.model_check.failed', {
+					baseUrl,
+					model,
+					error: modelCheck.message,
+				});
 				return modelCheck;
 			}
 
@@ -390,6 +409,7 @@ export function createLlamaServer(
 				!isLoopbackUrl(baseUrl) ||
 				(await isServerHealthy(baseUrl, fetchImpl))
 			) {
+				logger.info('agent', 'llama.reuse', {baseUrl, model});
 				return {ok: true, value: undefined};
 			}
 
@@ -398,6 +418,8 @@ export function createLlamaServer(
 				hfRepo: hfRepository,
 				host,
 			});
+			const startTime = Date.now();
+			logger.info('agent', 'llama.start', {baseUrl, model, binaryPath});
 			let spawned: ChildProcess;
 			try {
 				spawned = spawnImpl(binaryPath, arguments_, {
@@ -405,10 +427,13 @@ export function createLlamaServer(
 				});
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : String(error);
-				return {
-					ok: false,
-					message: `Could not start llama.cpp at ${binaryPath}: ${detail}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`,
-				};
+				const message = `Could not start llama.cpp at ${binaryPath}: ${detail}. Set TIMEBOX_LLAMA_DIR to your llama.cpp bin directory.`;
+				logger.error('agent', 'llama.start.failed', {
+					baseUrl,
+					model,
+					error: message,
+				});
+				return {ok: false, message};
 			}
 
 			let spawnError: string | undefined;
@@ -441,18 +466,31 @@ export function createLlamaServer(
 			const deadline = Date.now() + startupTimeoutMs;
 			while (Date.now() < deadline) {
 				if (spawnError !== undefined) {
+					logger.error('agent', 'llama.start.failed', {
+						baseUrl,
+						model,
+						error: spawnError,
+					});
 					return {ok: false, message: spawnError};
 				}
 
 				if (exitReason !== undefined) {
-					return {
-						ok: false,
-						message: `llama.cpp exited unexpectedly (${exitReason}).`,
-					};
+					const message = `llama.cpp exited unexpectedly (${exitReason}).`;
+					logger.error('agent', 'llama.exit.unexpected', {
+						baseUrl,
+						model,
+						error: message,
+					});
+					return {ok: false, message};
 				}
 
 				// eslint-disable-next-line no-await-in-loop -- Health checks must poll sequentially until ready.
 				if (await isServerHealthy(baseUrl, fetchImpl)) {
+					logger.info('agent', 'llama.ready', {
+						baseUrl,
+						model,
+						durationMs: Date.now() - startTime,
+					});
 					return {ok: true, value: undefined};
 				}
 
@@ -465,10 +503,14 @@ export function createLlamaServer(
 				process.off('exit', onProcessExit);
 			}
 
-			return {
-				ok: false,
-				message: `Timed out waiting for llama.cpp at ${baseUrl} after ${Math.round(startupTimeoutMs / 1000)}s.`,
-			};
+			const message = `Timed out waiting for llama.cpp at ${baseUrl} after ${Math.round(startupTimeoutMs / 1000)}s.`;
+			logger.error('agent', 'llama.timeout', {
+				baseUrl,
+				model,
+				durationMs: Date.now() - startTime,
+				error: message,
+			});
+			return {ok: false, message};
 		},
 
 		stop(): void {

@@ -2,7 +2,13 @@ import process from 'node:process';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, useApp, useInput, useWindowSize} from 'ink';
 import {createTimeboxAgentSession} from '../agent/index.js';
-import {createTimeboxCore, type RunnerStatus} from '../core/index.js';
+import {
+	createFileLogger,
+	createTimeboxCore,
+	defaultWorkflowsDirectory,
+	type RunnerStatus,
+	type TimeboxLogger,
+} from '../core/index.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
 import {
 	applyCreatePromptAnswer,
@@ -22,12 +28,16 @@ const INITIAL_STATUS: RunnerStatus = {
 	running: false,
 };
 
+export type AppProps = {
+	logger?: TimeboxLogger;
+};
+
 /**
  Renders the full-screen Timebox interface and routes input to `core/` (slash commands)
  or `agent/` (plaintext messages).
  Polls `core/` for timer updates only while a workflow is running.
  */
-export default function App() {
+export default function App({logger: injectedLogger}: AppProps = {}) {
 	const {exit} = useApp();
 	const size = useWindowSize();
 	const [input, setInput] = useState('');
@@ -42,15 +52,26 @@ export default function App() {
 		// Assigned after message helpers are initialized.
 	});
 
-	const {store, runner} = useMemo(() => createTimeboxCore(), []);
+	const logger = useMemo(
+		() => injectedLogger ?? createFileLogger(),
+		[injectedLogger],
+	);
+	const {store, runner} = useMemo(
+		() => createTimeboxCore(defaultWorkflowsDirectory(), {logger}),
+		[logger],
+	);
 	const agent = useMemo(
-		() => createTimeboxAgentSession({store, runner}),
-		[store, runner],
+		() => createTimeboxAgentSession({store, runner, logger}),
+		[store, runner, logger],
 	);
 
 	// Track mount lifetime and wire clean teardown on unmount / quit.
 	useEffect(() => {
 		mountedRef.current = true;
+		logger.info('frontend', 'app.start', {
+			columns: process.stdout.columns,
+			rows: process.stdout.rows,
+		});
 		runner.bindEventHandler(message => {
 			onEventRef.current(message);
 		});
@@ -59,9 +80,10 @@ export default function App() {
 		});
 		return () => {
 			mountedRef.current = false;
+			logger.info('frontend', 'app.exit', {reason: 'unmount'});
 			runner.quit();
 		};
-	}, [runner, agent]);
+	}, [logger, runner, agent]);
 
 	// Enable xterm alternate scroll mode so mouse-wheel events arrive as Up/Down arrows in the alternate screen.
 	useEffect(() => {
@@ -178,6 +200,10 @@ export default function App() {
 	useEffect(() => {
 		onEventRef.current = message => {
 			const wasEnded = !runner.getStatus().running;
+			logger.info('frontend', 'runner.event', {
+				message,
+				running: !wasEnded,
+			});
 			syncStatus();
 			if (wasEnded) {
 				void appendStatusMessage(message);
@@ -185,7 +211,7 @@ export default function App() {
 				respond(message);
 			}
 		};
-	}, [runner, syncStatus, appendStatusMessage, respond]);
+	}, [logger, runner, syncStatus, appendStatusMessage, respond]);
 
 	// Populate the initial status message once on mount.
 	useEffect(() => {
@@ -197,6 +223,9 @@ export default function App() {
 	const finishCreate = async (session: CreateSession) => {
 		const inputResult = createSessionToInput(session);
 		if (!inputResult.ok) {
+			logger.error('frontend', 'create_wizard.failed', {
+				error: inputResult.message,
+			});
 			respond(inputResult.message);
 			if (mountedRef.current) {
 				setActiveCreateSession(undefined);
@@ -206,6 +235,17 @@ export default function App() {
 		}
 
 		const result = await store.create(inputResult.value);
+		if (result.ok) {
+			logger.info('frontend', 'create_wizard.complete', {
+				name: result.value.name,
+			});
+		} else {
+			logger.error('frontend', 'create_wizard.failed', {
+				name: inputResult.value.name,
+				error: result.message,
+			});
+		}
+
 		respond(
 			result.ok ? `Workflow created: ${result.value.name}` : result.message,
 		);
@@ -222,6 +262,10 @@ export default function App() {
 		const step = CREATE_PROMPTS[activeCreateSession.index];
 		const updated = applyCreatePromptAnswer(activeCreateSession, answer);
 		if (!updated.ok) {
+			logger.error('frontend', 'create_wizard.invalid', {
+				step: step?.label ?? 'answer',
+				error: updated.message,
+			});
 			respond(
 				`Invalid ${step?.label ?? 'answer'}: ${updated.message} Try again.`,
 			);
@@ -233,8 +277,15 @@ export default function App() {
 			updated.value.name !== undefined &&
 			updated.value.name !== ''
 		) {
-			const existing = await store.show(updated.value.name);
-			if (existing.ok) {
+			const existing = await store.show();
+			if (
+				existing.ok &&
+				existing.value.some(workflow => workflow.name === updated.value.name)
+			) {
+				logger.error('frontend', 'create_wizard.invalid', {
+					step: 'workflow name',
+					error: `Workflow '${updated.value.name}' already exists.`,
+				});
 				respond(
 					`Invalid workflow name: Workflow '${updated.value.name}' already exists. Try again.`,
 				);
@@ -251,6 +302,9 @@ export default function App() {
 			...updated.value,
 			index: activeCreateSession.index + 1,
 		};
+		logger.info('frontend', 'create_wizard.step', {
+			step: CREATE_PROMPTS[next.index]?.label ?? String(next.index),
+		});
 		if (mountedRef.current) {
 			setActiveCreateSession(next);
 		}
@@ -263,6 +317,7 @@ export default function App() {
 		if (activeCreateSession) {
 			addMessage('you', command === '' ? '(empty)' : command);
 			if (command === '/cancel') {
+				logger.info('frontend', 'create_wizard.cancel');
 				setActiveCreateSession(undefined);
 				respond('Workflow creation cancelled.');
 			} else {
@@ -280,8 +335,23 @@ export default function App() {
 
 		if (!command.startsWith('/')) {
 			setAgentBusy(true);
+			const startedAt = Date.now();
+			logger.info('frontend', 'agent.submit', {promptChars: command.length});
 			try {
 				const result = await agent.promptAgent(command);
+				const durationMs = Date.now() - startedAt;
+				if (result.ok) {
+					logger.info('frontend', 'agent.reply', {
+						durationMs,
+						responseChars: result.value.length,
+					});
+				} else {
+					logger.error('frontend', 'agent.failed', {
+						durationMs,
+						error: result.message,
+					});
+				}
+
 				respondAgent(result.ok ? result.value : result.message);
 			} finally {
 				if (mountedRef.current) {
@@ -297,8 +367,10 @@ export default function App() {
 		await handleSlashCommand(command, {
 			store,
 			runner,
+			logger,
 			respond,
 			startCreate() {
+				logger.info('frontend', 'create_wizard.start');
 				setActiveCreateSession(createInitialCreateSession());
 			},
 			exit,
@@ -311,6 +383,7 @@ export default function App() {
 			return;
 		}
 
+		logger.info('frontend', 'app.exit', {reason: 'ctrl_c'});
 		runner.quit();
 		exit();
 	});

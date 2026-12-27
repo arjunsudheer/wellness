@@ -3,7 +3,11 @@ import test from 'node:test';
 import {AIMessage, type BaseMessage} from 'langchain';
 import {BaseChatModel} from '@langchain/core/language_models/chat_models';
 import type {ChatResult} from '@langchain/core/outputs';
-import {createTimeboxCore} from '../../core/index.js';
+import {
+	createTimeboxCore,
+	type AgentTraceEvent,
+	type TimeboxLogger,
+} from '../../core/index.js';
 // eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
 import {withTemporaryDirectory} from '../../core/test/helpers.js';
 import {createTimeboxAgent} from '../agent.js';
@@ -65,7 +69,21 @@ void test('createTimeboxAgent runs tool calls via promptAgent and rejects blank 
 			new AIMessage('Created study workflow.'),
 		]);
 
-		const agent = createTimeboxAgent({core, model});
+		const traces: AgentTraceEvent[] = [];
+		const errors: string[] = [];
+		const logger: TimeboxLogger = {
+			info() {
+				// No-op in test.
+			},
+			error(_source, event) {
+				errors.push(event);
+			},
+			trace(event) {
+				traces.push(event);
+			},
+		};
+
+		const agent = createTimeboxAgent({core, model, logger});
 		const blankReply = await agent.promptAgent(' '.repeat(3));
 		assert.equal(blankReply.ok, false);
 
@@ -74,6 +92,15 @@ void test('createTimeboxAgent runs tool calls via promptAgent and rejects blank 
 
 		const stored = await core.store.show('study');
 		assert.equal(stored.ok, true);
+		const traceNames = new Set(traces.map(event => event.event));
+		assert.ok(traceNames.has('prompt.start'));
+		assert.ok(traceNames.has('llm.request'));
+		assert.ok(traceNames.has('tool.call.request'));
+		assert.ok(traceNames.has('tool.call.response'));
+		assert.ok(traceNames.has('llm.response'));
+		assert.ok(traceNames.has('prompt.complete'));
+		assert.equal(new Set(traces.map(event => event.traceId)).size, 1);
+		assert.deepEqual(errors, []);
 		core.runner.quit();
 		agent.dispose();
 	});
@@ -95,14 +122,33 @@ void test('createTimeboxAgent enforces maxModelCallsPerRun and trims long histor
 			}),
 		]);
 
+		const failedTraces: AgentTraceEvent[] = [];
+		const failedErrors: string[] = [];
 		const limitedAgent = createTimeboxAgent({
 			core,
 			model: loopModel,
 			maxModelCallsPerRun: 1,
+			logger: {
+				info() {
+					// No-op in test.
+				},
+				error(_source, event) {
+					failedErrors.push(event);
+				},
+				trace(event) {
+					failedTraces.push(event);
+				},
+			},
 		});
 		const failed = await limitedAgent.promptAgent('Loop forever');
 		assert.equal(failed.ok, false);
 		assert.match(failed.message, /too many tool steps/iv);
+		assert.ok(
+			failedTraces.some(
+				event => event.event === 'prompt.error' && event.level === 'error',
+			),
+		);
+		assert.ok(failedErrors.includes('agent.prompt.failed'));
 
 		const chatModel = new ScriptedModel([
 			new AIMessage('A'.repeat(400)),

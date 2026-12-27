@@ -7,8 +7,15 @@ import {
 	type AnyAgentMiddleware,
 	type BaseMessage,
 } from 'langchain';
+import {BaseCallbackHandler} from '@langchain/core/callbacks/base';
 import type {BaseChatModel} from '@langchain/core/language_models/chat_models';
-import type {Result} from '../core/index.js';
+import {
+	createTraceId,
+	truncateForLog,
+	type AgentTraceEvent,
+	type Result,
+	type TimeboxLogger,
+} from '../core/index.js';
 import {createLlamaCppModel} from './llama-server.js';
 import {resolveLlamaServerConfig, type LlamaServerConfig} from './model.js';
 import {createWorkflowTools, type WorkflowAgentCore} from './tools.js';
@@ -40,6 +47,8 @@ export type TimeboxAgentOptions = {
 	systemPrompt?: string;
 	maxModelCallsPerRun?: number;
 	maxHistoryTokens?: number;
+	logger?: TimeboxLogger;
+	onTrace?: (event: AgentTraceEvent) => void;
 };
 
 export type TimeboxAgent = {
@@ -96,6 +105,11 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 
 	let history: BaseMessage[] = [];
 
+	const emitTrace = (event: AgentTraceEvent) => {
+		options.onTrace?.(event);
+		options.logger?.trace(event);
+	};
+
 	return {
 		async promptAgent(message: string): Promise<Result<string>> {
 			const trimmed = message.trim();
@@ -103,10 +117,29 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 				return {ok: false, message: 'Message cannot be empty.'};
 			}
 
+			const traceId = createTraceId();
+			const invocationStart = Date.now();
+			const traceHandler = createTraceCallbackHandler(
+				traceId,
+				modelConfig.model,
+				emitTrace,
+			);
+			emitTrace({
+				traceId,
+				event: 'prompt.start',
+				fields: {
+					promptChars: trimmed.length,
+					historyMessages: history.length,
+				},
+			});
+
 			try {
-				const result = await agent.invoke({
-					messages: [...history, new HumanMessage(trimmed)],
-				});
+				const result = await agent.invoke(
+					{
+						messages: [...history, new HumanMessage(trimmed)],
+					},
+					{callbacks: [traceHandler]},
+				);
 				history = await trimMessages(result.messages, {
 					maxTokens: maxHistoryTokens,
 					tokenCounter: countTokensApproximately,
@@ -114,21 +147,175 @@ export function createTimeboxAgent(options: TimeboxAgentOptions): TimeboxAgent {
 					startOn: 'human',
 				});
 				const reply = extractFinalReply(result.messages);
-				return {ok: true, value: reply.length > 0 ? reply : 'Done.'};
+				const finalReply = reply.length > 0 ? reply : 'Done.';
+				emitTrace({
+					traceId,
+					event: 'prompt.complete',
+					fields: {
+						durationMs: Date.now() - invocationStart,
+						responseChars: finalReply.length,
+					},
+				});
+				return {ok: true, value: finalReply};
 			} catch (error) {
-				return {
-					ok: false,
-					message: formatAgentError(
-						error,
-						hasLlamaConfig ? modelConfig : undefined,
-					),
-				};
+				const formatted = formatAgentError(
+					error,
+					hasLlamaConfig ? modelConfig : undefined,
+				);
+				const durationMs = Date.now() - invocationStart;
+				emitTrace({
+					traceId,
+					event: 'prompt.error',
+					level: 'error',
+					fields: {durationMs, error: formatted},
+				});
+				options.logger?.error('agent', 'agent.prompt.failed', {
+					traceId,
+					durationMs,
+					error: formatted,
+				});
+				return {ok: false, message: formatted};
 			}
 		},
 		dispose(): void {
 			history = [];
 		},
 	};
+}
+
+/**
+Builds a LangChain callback handler that emits structured LLM and tool trace events.
+*/
+function createTraceCallbackHandler(
+	traceId: string,
+	defaultModel: string,
+	emitTrace: (event: AgentTraceEvent) => void,
+): BaseCallbackHandler {
+	const llmRuns = new Map<string, {startTime: number; model: string}>();
+	const toolRuns = new Map<string, {startTime: number; tool: string}>();
+
+	return BaseCallbackHandler.fromMethods({
+		handleChatModelStart(llm, messages, runId, _parent, extraParameters) {
+			const invocationParameters = extraParameters?.['invocation_params'] as
+				Record<string, unknown> | undefined;
+			const modelName =
+				typeof invocationParameters?.['model'] === 'string'
+					? invocationParameters['model']
+					: (llm.id.at(-1) ?? defaultModel);
+			const messageCount = messages.reduce(
+				(total, batch) => total + batch.length,
+				0,
+			);
+			llmRuns.set(runId, {startTime: Date.now(), model: modelName});
+			emitTrace({
+				traceId,
+				event: 'llm.request',
+				fields: {model: modelName, messages: messageCount},
+			});
+		},
+		/* eslint-disable @typescript-eslint/naming-convention -- LangChain callback method names. */
+		handleLLMEnd(output, runId) {
+			const run = llmRuns.get(runId);
+			llmRuns.delete(runId);
+			const durationMs = run ? Date.now() - run.startTime : undefined;
+			const firstGeneration = output.generations[0]?.[0];
+			const responseText =
+				typeof firstGeneration?.text === 'string' ? firstGeneration.text : '';
+			const tokenUsage = output.llmOutput?.['tokenUsage'] as
+				{promptTokens?: number; completionTokens?: number} | undefined;
+			emitTrace({
+				traceId,
+				event: 'llm.response',
+				fields: {
+					model: run?.model ?? defaultModel,
+					durationMs,
+					promptTokens: tokenUsage?.promptTokens,
+					completionTokens: tokenUsage?.completionTokens,
+					...(responseText.length > 0 && {
+						responsePreview: truncateForLog(responseText),
+					}),
+				},
+			});
+		},
+		handleLLMError(error, runId) {
+			const run = llmRuns.get(runId);
+			llmRuns.delete(runId);
+			emitTrace({
+				traceId,
+				event: 'llm.error',
+				level: 'error',
+				fields: {
+					model: run?.model ?? defaultModel,
+					durationMs: run ? Date.now() - run.startTime : undefined,
+					error: error instanceof Error ? error.message : String(error),
+				},
+			});
+		},
+		/* eslint-enable @typescript-eslint/naming-convention */
+		handleToolStart(tool, input, runId, _parent, _tags, _metadata, runName) {
+			const toolName = runName ?? tool.id.at(-1) ?? 'unknown';
+			toolRuns.set(runId, {startTime: Date.now(), tool: toolName});
+			emitTrace({
+				traceId,
+				event: 'tool.call.request',
+				fields: {
+					tool: toolName,
+					input: truncateForLog(input),
+				},
+			});
+		},
+		handleToolEnd(output: unknown, runId) {
+			const run = toolRuns.get(runId);
+			toolRuns.delete(runId);
+			emitTrace({
+				traceId,
+				event: 'tool.call.response',
+				fields: {
+					tool: run?.tool ?? 'unknown',
+					durationMs: run ? Date.now() - run.startTime : undefined,
+					result: truncateForLog(stringifyToolOutput(output)),
+				},
+			});
+		},
+		handleToolError(error, runId) {
+			const run = toolRuns.get(runId);
+			toolRuns.delete(runId);
+			emitTrace({
+				traceId,
+				event: 'tool.call.error',
+				level: 'error',
+				fields: {
+					tool: run?.tool ?? 'unknown',
+					durationMs: run ? Date.now() - run.startTime : undefined,
+					error: error instanceof Error ? error.message : String(error),
+				},
+			});
+		},
+	});
+}
+
+/**
+Converts a LangChain tool result (string, message object, or JSON payload) into printable text.
+*/
+function stringifyToolOutput(output: unknown): string {
+	if (typeof output === 'string') {
+		return output;
+	}
+
+	if (
+		typeof output === 'object' &&
+		output !== null &&
+		'content' in output &&
+		typeof output.content === 'string'
+	) {
+		return output.content;
+	}
+
+	try {
+		return JSON.stringify(output) ?? String(output);
+	} catch {
+		return String(output);
+	}
 }
 
 /**

@@ -2,7 +2,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {BaseChatModel} from '@langchain/core/language_models/chat_models';
-import {createTimeboxCore} from '../../core/index.js';
+import {createTimeboxCore, type TimeboxLogger} from '../../core/index.js';
 import {createTimeboxAgent} from '../agent.js';
 import type {LlamaServerConfig} from '../model.js';
 
@@ -28,6 +28,7 @@ export type EvalSummary = {
 export type RunTimeboxEvalOptions = {
 	model?: BaseChatModel;
 	modelConfig?: Partial<LlamaServerConfig>;
+	logger?: TimeboxLogger;
 };
 
 /**
@@ -42,6 +43,7 @@ export async function runTimeboxEval(
 ): Promise<EvalSummary> {
 	const directory = await mkdtemp(path.join(os.tmpdir(), 'timebox-eval-'));
 	const {store, runner} = createTimeboxCore(directory, {
+		...(options.logger && {logger: options.logger}),
 		executeAction: async () => ({ok: true, value: undefined}),
 		speak() {
 			// Suppress audible TTS during eval runs.
@@ -51,6 +53,7 @@ export async function runTimeboxEval(
 	const agent = createTimeboxAgent({
 		...(options.model && {model: options.model}),
 		...(options.modelConfig && {modelConfig: options.modelConfig}),
+		...(options.logger && {logger: options.logger}),
 		core: {store, runner},
 	});
 

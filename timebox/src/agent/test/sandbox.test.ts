@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'node:test';
-import {createTimeboxCore} from '../../core/index.js';
+import {
+	createTimeboxCore,
+	type AgentTraceEvent,
+	type TimeboxLogger,
+} from '../../core/index.js';
 // eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
 import {withTemporaryDirectory} from '../../core/test/helpers.js';
 import {
@@ -56,6 +60,24 @@ void test('NDJSON protocol parsers accept valid frames and reject malformed ones
 		{type: 'response', id: '1', ok: true, text: 'hello'},
 	);
 	assert.equal(parseWorkerMessage('{"type":"tool_call","id":"1"}'), undefined);
+	assert.deepEqual(
+		parseWorkerMessage(
+			'{"type":"trace","traceId":"abc123","event":"llm.request","level":"info","fields":{"model":"test"}}',
+		),
+		{
+			type: 'trace',
+			traceId: 'abc123',
+			event: 'llm.request',
+			level: 'info',
+			fields: {model: 'test'},
+		},
+	);
+	assert.equal(
+		parseWorkerMessage(
+			'{"type":"trace","traceId":"abc123","event":"llm.request","level":"warn"}',
+		),
+		undefined,
+	);
 });
 
 void test('createRemoteWorkflowTools mirrors the 6 host tool names and executeWorkflowTool enforces allowlist', async () => {
@@ -99,6 +121,8 @@ void test('createTimeboxAgentSession reuses one worker across messages, executes
 				if (msg.type === 'chat') {
 					count += 1;
 					if (count === 1) {
+						process.stdout.write(JSON.stringify({type: 'trace', traceId: 't-abc', event: 'prompt.start', fields: {promptChars: 15}}) + '\\n');
+						process.stdout.write(JSON.stringify({type: 'trace', traceId: 't-abc', event: 'tool.call.error', level: 'error', fields: {tool: 'create_workflow', error: 'test'}}) + '\\n');
 						process.stdout.write(JSON.stringify({type: 'tool_call', id: 't1', name: 'create_workflow', args: {name: 'Rpc Test', durationMinutes: 15}}) + '\\n');
 						rl.once('line', resLine => {
 							const res = JSON.parse(resLine);
@@ -111,9 +135,25 @@ void test('createTimeboxAgentSession reuses one worker across messages, executes
 			});
 		`;
 
+		const traces: AgentTraceEvent[] = [];
+		const errors: string[] = [];
+		const infos: string[] = [];
+		const logger: TimeboxLogger = {
+			info(_source, event) {
+				infos.push(event);
+			},
+			error(_source, event) {
+				errors.push(event);
+			},
+			trace(event) {
+				traces.push(event);
+			},
+		};
+
 		const session = createTimeboxAgentSession({
 			store: core.store,
 			runner: core.runner,
+			logger,
 			command: process.execPath,
 			args: ['-e', fakeWorkerCode],
 			llamaServer: {
@@ -142,6 +182,16 @@ void test('createTimeboxAgentSession reuses one worker across messages, executes
 		assert.match(second.ok ? second.value : '', /count=2/v);
 
 		session.dispose();
+		assert.ok(traces.some(event => event.event === 'prompt.start'));
+		assert.ok(
+			traces.some(
+				event => event.event === 'tool.call.error' && event.level === 'error',
+			),
+		);
+		assert.ok(errors.includes('tool.call.error'));
+		assert.ok(infos.includes('sandbox.spawn'));
+		assert.ok(infos.includes('sandbox.tool_call'));
+		assert.ok(infos.includes('sandbox.dispose'));
 		// Ensure the test doesn't leak a path reference warning.
 		assert.ok(path.isAbsolute(directory));
 	});

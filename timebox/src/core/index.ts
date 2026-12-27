@@ -1,5 +1,23 @@
+import {createNoopLogger} from './logger.js';
 import {WorkflowRunner, type WorkflowRunnerOptions} from './workflow-runner.js';
 import {defaultWorkflowsDirectory, WorkflowStore} from './workflow-store.js';
+
+export {
+	createFileLogger,
+	createNoopLogger,
+	createTraceId,
+	defaultLogsDirectory,
+	formatLogLine,
+	LOG_FILE_NAMES,
+	truncateForLog,
+} from './logger.js';
+export type {
+	AgentTraceEvent,
+	LogFields,
+	LogLevel,
+	LogSource,
+	TimeboxLogger,
+} from './logger.js';
 
 export {
 	commandForAction,
@@ -35,8 +53,9 @@ export function createTimeboxCore(
 	directory: string = defaultWorkflowsDirectory(),
 	options: WorkflowRunnerOptions = {},
 ): {store: WorkflowStore; runner: WorkflowRunner} {
-	const store = new WorkflowStore(directory);
-	const runner = new WorkflowRunner(store, options);
+	const logger = options.logger ?? createNoopLogger();
+	const store = new WorkflowStore(directory, undefined, logger);
+	const runner = new WorkflowRunner(store, {...options, logger});
 	store.bindRunningCheck(() => runner.getStatus().running);
 	return {store, runner};
 }

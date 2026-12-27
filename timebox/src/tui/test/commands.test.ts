@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createTimeboxCore} from '../../core/index.js';
+import {createTimeboxCore, type TimeboxLogger} from '../../core/index.js';
 // eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
 import {
 	expectValue,
@@ -18,12 +18,27 @@ void test('handleSlashCommand delegates commands directly to core and updates st
 			},
 		});
 		const responses: string[] = [];
+		const infoEvents: string[] = [];
+		const errorEvents: string[] = [];
 		let isCreateStarted = false;
 		let isExited = false;
+
+		const logger: TimeboxLogger = {
+			info(_source, event) {
+				infoEvents.push(event);
+			},
+			error(_source, event) {
+				errorEvents.push(event);
+			},
+			trace() {
+				// No-op in test.
+			},
+		};
 
 		const context = {
 			store: core.store,
 			runner: core.runner,
+			logger,
 			respond(text: string) {
 				responses.push(text);
 			},
@@ -65,6 +80,10 @@ void test('handleSlashCommand delegates commands directly to core and updates st
 
 		await handleSlashCommand('/quit', context);
 		assert.equal(isExited, true);
+		assert.ok(infoEvents.includes('command.dispatch'));
+		assert.ok(infoEvents.includes('app.exit'));
+		assert.ok(errorEvents.includes('command.failed'));
+		assert.ok(errorEvents.includes('command.unknown'));
 	});
 });
 

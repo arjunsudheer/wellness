@@ -225,7 +225,7 @@ fi
 	fi
 	printf '# Timebox installer\n'
 	printf 'export PATH="$HOME/.local/bin:$PATH"\n'
-	for var_name in TIMEBOX_DATA_DIR TIMEBOX_AGENT_IMAGE TIMEBOX_LLAMA_DIR TIMEBOX_LLM_BASE_URL TIMEBOX_LLM_MODEL TIMEBOX_LLM_API_KEY TIMEBOX_LLM_TEMPERATURE; do
+	for var_name in TIMEBOX_DATA_DIR TIMEBOX_LOG_DIR TIMEBOX_AGENT_IMAGE TIMEBOX_LLAMA_DIR TIMEBOX_LLM_BASE_URL TIMEBOX_LLM_MODEL TIMEBOX_LLM_API_KEY TIMEBOX_LLM_TEMPERATURE; do
 		if [[ -n "${!var_name:-}" ]]; then
 			printf 'export %s=%q\n' "$var_name" "${!var_name}"
 		fi
@@ -246,6 +246,9 @@ mkdir -p "$systemd_user_dir"
 	printf 'Type=oneshot\n'
 	if [[ -n "${TIMEBOX_DATA_DIR:-}" ]]; then
 		printf 'Environment="TIMEBOX_DATA_DIR=%s"\n' "$(escape_systemd_quoted "$TIMEBOX_DATA_DIR")"
+	fi
+	if [[ -n "${TIMEBOX_LOG_DIR:-}" ]]; then
+		printf 'Environment="TIMEBOX_LOG_DIR=%s"\n' "$(escape_systemd_quoted "$TIMEBOX_LOG_DIR")"
 	fi
 	printf 'ExecStart="%s" "%s"\n' "$escaped_node_bin" "$escaped_reset_script"
 } > "$systemd_user_dir/timebox-reset.service"
