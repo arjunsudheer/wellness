@@ -209,7 +209,7 @@ export function helpMessage(): FormattedMessage {
 			lines: formatGroup([
 				[
 					'/alerts <on|off>',
-					'Turn the 5-minute and 1-minute reminders on or off.',
+					'Turn audible 5-minute, 1-minute, and completion alerts on or off.',
 				],
 				['/stop', 'Stop the current workflow and append the status view.'],
 			]),

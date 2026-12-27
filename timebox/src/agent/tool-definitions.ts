@@ -81,11 +81,11 @@ export const WORKFLOW_TOOL_DEFS = {
 	set_timer_alerts: {
 		name: 'set_timer_alerts',
 		description:
-			'Turn the 5-minute and 1-minute workflow timer reminders on or off.',
+			'Turn audible 5-minute, 1-minute, and completion workflow timer alerts on or off.',
 		schema: z.object({
 			enabled: z
 				.boolean()
-				.describe('True to turn reminders on; false to mute them.'),
+				.describe('True to turn audible alerts on; false to turn them off.'),
 		}),
 	},
 	stop_workflow: {

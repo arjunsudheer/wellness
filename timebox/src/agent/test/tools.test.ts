@@ -16,7 +16,7 @@ function createTestHost(directory: string) {
 	const snapshot: TimerSnapshot = {
 		workflow: '',
 		remainingSeconds: 0,
-		muted: false,
+		alertsEnabled: true,
 		running: false,
 	};
 
@@ -43,7 +43,7 @@ function createTestHost(directory: string) {
 			return success(marked.value);
 		},
 		setAlertsEnabled(enabled) {
-			snapshot.muted = !enabled;
+			snapshot.alertsEnabled = enabled;
 			return {...snapshot};
 		},
 		stopWorkflow() {
@@ -91,14 +91,14 @@ void test('createWorkflowTools exposes only the current workflow actions', () =>
 		setAlertsEnabled: enabled => ({
 			workflow: '',
 			remainingSeconds: 0,
-			muted: !enabled,
+			alertsEnabled: enabled,
 			running: false,
 		}),
 		stopWorkflow: () => failure('unused'),
 		getTimerSnapshot: () => ({
 			workflow: '',
 			remainingSeconds: 0,
-			muted: false,
+			alertsEnabled: true,
 			running: false,
 		}),
 	});
@@ -189,12 +189,12 @@ void test('workflow runtime tools mark completion on start, toggle alerts, and s
 		const alertsOff = JSON.parse(
 			await invokeTool('set_timer_alerts', {enabled: false}),
 		) as {activeTimer: TimerSnapshot};
-		assert.equal(alertsOff.activeTimer.muted, true);
+		assert.equal(alertsOff.activeTimer.alertsEnabled, false);
 
 		const alertsOn = JSON.parse(
 			await invokeTool('set_timer_alerts', {enabled: true}),
 		) as {activeTimer: TimerSnapshot};
-		assert.equal(alertsOn.activeTimer.muted, false);
+		assert.equal(alertsOn.activeTimer.alertsEnabled, true);
 
 		const stopped = JSON.parse(await invokeTool('stop_workflow')) as {
 			activeTimer: TimerSnapshot;

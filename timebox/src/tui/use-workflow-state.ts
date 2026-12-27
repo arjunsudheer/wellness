@@ -22,7 +22,7 @@ type UseWorkflowStateOptions = {
 const INITIAL_TIMER_SNAPSHOT: TimerSnapshot = {
 	workflow: '',
 	remainingSeconds: 0,
-	muted: false,
+	alertsEnabled: true,
 	running: false,
 };
 
@@ -55,17 +55,15 @@ export function useWorkflowState({
 
 	useEffect(() => {
 		mountedRef.current = true;
-		const clock = new WorkflowClock(
-			text => {
+		const clock = new WorkflowClock({
+			onAnnouncement(text) {
 				if (!mountedRef.current) {
 					return;
 				}
 
 				onAlertRef.current(text);
 			},
-			1000,
-			Date.now,
-			() => {
+			onTick() {
 				if (!mountedRef.current || !timerRef.current) {
 					return;
 				}
@@ -75,12 +73,12 @@ export function useWorkflowState({
 					return;
 				}
 
-				// Only commit state when the visible whole-minute count (or status/mute flag) actually changes.
+				// Only commit state when the visible whole-minute count (or status/alerts flag) actually changes.
 				setTimerSnapshot(previous => {
 					if (
 						previous.running === snapshot.running &&
 						previous.workflow === snapshot.workflow &&
-						previous.muted === snapshot.muted &&
+						previous.alertsEnabled === snapshot.alertsEnabled &&
 						remainingWholeMinutes(previous.remainingSeconds) ===
 							remainingWholeMinutes(snapshot.remainingSeconds)
 					) {
@@ -90,7 +88,7 @@ export function useWorkflowState({
 					return snapshot;
 				});
 			},
-		);
+		});
 		timerRef.current = clock;
 		return () => {
 			mountedRef.current = false;
@@ -100,7 +98,7 @@ export function useWorkflowState({
 	}, []);
 
 	// While apps/URLs are still launching, `timer.wait()` may not have started yet; preserve the running UI flag
-	// and only update `muted` so toggling alerts before launch does not blank out the status bar.
+	// and only update `alertsEnabled` so toggling alerts before launch does not blank out the status bar.
 	const syncTimerSnapshot = () => {
 		const timer = timerRef.current;
 		if (!timer) {
@@ -111,7 +109,7 @@ export function useWorkflowState({
 		setTimerSnapshot(previous =>
 			snapshot.running || runningWorkflowRef.current === ''
 				? snapshot
-				: {...previous, muted: snapshot.muted},
+				: {...previous, alertsEnabled: snapshot.alertsEnabled},
 		);
 	};
 
@@ -190,7 +188,7 @@ export function useWorkflowState({
 			return INITIAL_TIMER_SNAPSHOT;
 		}
 
-		timer.setMuted(!isEnabled);
+		timer.setAlertsEnabled(isEnabled);
 		if (mountedRef.current) {
 			syncTimerSnapshot();
 		}

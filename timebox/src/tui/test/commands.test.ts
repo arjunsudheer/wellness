@@ -36,7 +36,7 @@ function createContext(store: CommandContext['store']) {
 			return {
 				workflow: '',
 				remainingSeconds: 0,
-				muted: !enabled,
+				alertsEnabled: enabled,
 				running: false,
 			};
 		},
@@ -45,7 +45,7 @@ function createContext(store: CommandContext['store']) {
 			return success({
 				workflow: '',
 				remainingSeconds: 0,
-				muted: false,
+				alertsEnabled: true,
 				running: false,
 			});
 		},

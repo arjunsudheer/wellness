@@ -100,7 +100,7 @@ void test('createTimeboxAgent executes tool calls through LangChain ReAct loop',
 		const snapshot: TimerSnapshot = {
 			workflow: '',
 			remainingSeconds: 0,
-			muted: false,
+			alertsEnabled: true,
 			running: false,
 		};
 
@@ -139,7 +139,7 @@ void test('createTimeboxAgent executes tool calls through LangChain ReAct loop',
 					snapshot.running = true;
 					return success(found.value);
 				},
-				setAlertsEnabled: enabled => ({...snapshot, muted: !enabled}),
+				setAlertsEnabled: enabled => ({...snapshot, alertsEnabled: enabled}),
 				stopWorkflow: () => failure('No workflow is running.'),
 				getTimerSnapshot: () => ({...snapshot}),
 			},
@@ -195,14 +195,14 @@ void test('createTimeboxAgent enforces maxModelCallsPerRun via middleware and av
 			setAlertsEnabled: (isEnabled: boolean) => ({
 				workflow: '',
 				remainingSeconds: 0,
-				muted: !isEnabled,
+				alertsEnabled: isEnabled,
 				running: false,
 			}),
 			stopWorkflow: () => failure('unused'),
 			getTimerSnapshot: () => ({
 				workflow: '',
 				remainingSeconds: 0,
-				muted: false,
+				alertsEnabled: true,
 				running: false,
 			}),
 		};
@@ -263,14 +263,14 @@ void test('createTimeboxAgent trims old turns when history exceeds maxHistoryTok
 				setAlertsEnabled: enabled => ({
 					workflow: '',
 					remainingSeconds: 0,
-					muted: !enabled,
+					alertsEnabled: enabled,
 					running: false,
 				}),
 				stopWorkflow: () => failure('unused'),
 				getTimerSnapshot: () => ({
 					workflow: '',
 					remainingSeconds: 0,
-					muted: false,
+					alertsEnabled: true,
 					running: false,
 				}),
 			},

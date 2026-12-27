@@ -38,8 +38,8 @@ export function StatusBar({agentBusy, timerSnapshot}: StatusBarProps) {
 			</Text>
 			<Text>
 				ALERTS{' '}
-				<Text color={timerSnapshot.muted ? 'red' : 'green'}>
-					{timerSnapshot.muted ? 'off' : 'on'}
+				<Text color={timerSnapshot.alertsEnabled ? 'green' : 'red'}>
+					{timerSnapshot.alertsEnabled ? 'on' : 'off'}
 				</Text>
 			</Text>
 		</Box>

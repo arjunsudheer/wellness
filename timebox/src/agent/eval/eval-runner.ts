@@ -46,7 +46,7 @@ export async function runTimeboxEval(
 	const snapshot: TimerSnapshot = {
 		workflow: '',
 		remainingSeconds: 0,
-		muted: false,
+		alertsEnabled: true,
 		running: false,
 	};
 
@@ -76,7 +76,7 @@ export async function runTimeboxEval(
 				return success(marked.value);
 			},
 			setAlertsEnabled(enabled) {
-				snapshot.muted = !enabled;
+				snapshot.alertsEnabled = enabled;
 				return {...snapshot};
 			},
 			stopWorkflow() {
@@ -180,8 +180,8 @@ export async function runTimeboxEval(
 					return `Expected timer running for '${EVAL_WORKFLOW_NAME}', got ${JSON.stringify(snapshot)}.`;
 				}
 
-				if (!snapshot.muted) {
-					return 'Expected timer alerts to be off (muted=true).';
+				if (snapshot.alertsEnabled) {
+					return 'Expected timer alerts to be off (alertsEnabled=false).';
 				}
 
 				return undefined;
@@ -192,8 +192,8 @@ export async function runTimeboxEval(
 			'alerts_on_and_stop',
 			'Turn timer alerts back on and stop the running workflow.',
 			async () => {
-				if (snapshot.muted) {
-					return 'Expected timer alerts to be on (muted=false).';
+				if (!snapshot.alertsEnabled) {
+					return 'Expected timer alerts to be on (alertsEnabled=true).';
 				}
 
 				if (snapshot.running) {

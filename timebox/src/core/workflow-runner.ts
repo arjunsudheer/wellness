@@ -10,7 +10,7 @@ export const WORKFLOW_STOPPED_MESSAGE = 'Workflow stopped by user.';
 export type TimerSnapshot = {
 	workflow: string;
 	remainingSeconds: number;
-	muted: boolean;
+	alertsEnabled: boolean;
 	running: boolean;
 };
 
@@ -44,72 +44,88 @@ export async function runWorkflow(
 	return waitForTimer(workflow);
 }
 
+export type WorkflowClockOptions = {
+	onAnnouncement?: (message: string) => void;
+	tickMilliseconds?: number;
+	now?: () => number;
+	onTick?: () => void;
+	speak?: (message: string) => void;
+};
+
 /**
 Countdown state for an active workflow timer.
 */
 export class WorkflowClock {
 	private activeWorkflow = '';
 	private endTime = 0;
-	private muted = false;
+	private alertsEnabled = true;
 	private interval?: ReturnType<typeof setInterval> | undefined;
 	private finish?: ((result: Result<void>) => void) | undefined;
 	private lastRemainingSeconds = 0;
-	private readonly onAnnouncement: (message: string) => void;
+	private readonly crossedThresholds = new Set<number>();
+	private readonly onAnnouncement?: ((message: string) => void) | undefined;
 	private readonly tickMilliseconds: number;
 	private readonly now: () => number;
-	private readonly onTick: () => void;
+	private readonly onTick?: (() => void) | undefined;
+	private readonly speak: (message: string) => void;
 
 	/**
 	 Creates a countdown clock.
-	 @param onAnnouncement Called when an unmuted five-minute or one-minute threshold is crossed.
-	 @param tickMilliseconds Interval used to check countdown thresholds.
-	 @param now Clock source, injectable to test countdown behavior without waiting real minutes.
-	 @param onTick Optional callback fired on each tick while the countdown is active.
+	 @param options Optional callbacks, tick interval, clock source, and audible alert handler.
 	 */
-	constructor(
-		onAnnouncement: (message: string) => void = () => {
-			// No-op default.
-		},
-		tickMilliseconds = 1000,
-		now: () => number = Date.now,
-		onTick: () => void = () => {
-			// No-op default.
-		},
-	) {
-		this.onAnnouncement = onAnnouncement;
-		this.tickMilliseconds = tickMilliseconds;
-		this.now = now;
-		this.onTick = onTick;
+	constructor(options: WorkflowClockOptions = {}) {
+		this.onAnnouncement = options.onAnnouncement;
+		this.tickMilliseconds = options.tickMilliseconds ?? 1000;
+		this.now = options.now ?? Date.now;
+		this.onTick = options.onTick;
+		this.speak =
+			options.speak ??
+			(message => {
+				void speakMessage(message);
+			});
 	}
 
 	/**
-	Updates threshold announcements, notifies tick observers, and completes the timer at zero.
+	Updates threshold alerts, notifies tick observers, and completes the timer at zero.
 	*/
 	private tick(workflowName: string): void {
 		const {remainingSeconds} = this.getSnapshot();
 		if (remainingSeconds <= 0) {
+			if (this.finish && this.alertsEnabled) {
+				this.speak(`Timer finished for ${workflowName}.`);
+			}
+
 			this.complete(success(undefined));
 			return;
 		}
 
-		if (!this.muted) {
-			// Check the lowest threshold first so a delayed tick (e.g. after sleep) emits only the most urgent reminder.
-			for (const threshold of [60, 300]) {
-				if (
-					this.lastRemainingSeconds > threshold &&
-					remainingSeconds <= threshold
-				) {
-					const minutes = threshold / 60;
-					this.onAnnouncement(
-						`${minutes} minute${minutes === 1 ? '' : 's'} left for ${workflowName}.`,
-					);
-					break;
+		// Check the lowest threshold first so a delayed tick (e.g. after sleep) emits only the most urgent reminder.
+		for (const threshold of [60, 300]) {
+			if (
+				!this.crossedThresholds.has(threshold) &&
+				this.lastRemainingSeconds > threshold &&
+				remainingSeconds <= threshold
+			) {
+				// Record every threshold at or above the current remaining time so clock drift cannot replay it.
+				for (const crossed of [60, 300]) {
+					if (remainingSeconds <= crossed) {
+						this.crossedThresholds.add(crossed);
+					}
 				}
+
+				const minutes = threshold / 60;
+				const message = `${minutes} minute${minutes === 1 ? '' : 's'} left for ${workflowName}.`;
+				this.onAnnouncement?.(message);
+				if (this.alertsEnabled) {
+					this.speak(message);
+				}
+
+				break;
 			}
 		}
 
 		this.lastRemainingSeconds = remainingSeconds;
-		this.onTick();
+		this.onTick?.();
 	}
 
 	/**
@@ -127,12 +143,13 @@ export class WorkflowClock {
 		this.activeWorkflow = '';
 		this.endTime = 0;
 		this.lastRemainingSeconds = 0;
+		this.crossedThresholds.clear();
 		resolve(result);
 	}
 
 	/**
 	 Returns a snapshot of the current timer state.
-	 @returns Current workflow name, remaining seconds, mute state, and running state.
+	 @returns Current workflow name, remaining seconds, alerts state, and running state.
 	 */
 	getSnapshot(): TimerSnapshot {
 		return {
@@ -141,7 +158,7 @@ export class WorkflowClock {
 				this.activeWorkflow === ''
 					? 0
 					: Math.max(0, Math.ceil((this.endTime - this.now()) / 1000)),
-			muted: this.muted,
+			alertsEnabled: this.alertsEnabled,
 			running: Boolean(this.activeWorkflow),
 		};
 	}
@@ -160,6 +177,7 @@ export class WorkflowClock {
 		const durationMilliseconds = workflow.duration_minutes * 60_000;
 		this.endTime = this.now() + durationMilliseconds;
 		this.lastRemainingSeconds = workflow.duration_minutes * 60;
+		this.crossedThresholds.clear();
 		return new Promise(resolve => {
 			this.finish = resolve;
 			this.interval = setInterval(() => {
@@ -169,10 +187,10 @@ export class WorkflowClock {
 	}
 
 	/**
-	Enables or suppresses the five-minute and one-minute announcements.
+	Enables or disables audible alerts for five-minute, one-minute, and completion notices.
 	*/
-	setMuted(isMuted: boolean): void {
-		this.muted = isMuted;
+	setAlertsEnabled(isEnabled: boolean): void {
+		this.alertsEnabled = isEnabled;
 	}
 
 	/**
@@ -251,6 +269,75 @@ async function convertToWindowsPath(filePath: string): Promise<Result<string>> {
 }
 
 /**
+ Maps an audible alert message to candidate platform text-to-speech commands.
+ @param message Spoken alert text.
+ @param platform Platform override; omit to auto-detect platform and WSL.
+ @param isWsl WSL override; defaults to auto-detect only when `platform` is omitted.
+ @returns Ordered list of `[command, args]` candidates to try.
+ */
+export function speechCommandsForMessage(
+	message: string,
+	platform?: NodeJS.Platform,
+	isWsl?: boolean,
+): Array<[string, string[]]> {
+	const resolvedPlatform = platform ?? process.platform;
+	const resolvedWsl =
+		resolvedPlatform === 'linux' &&
+		(isWsl ?? (platform === undefined && isWslEnvironment()));
+	if (resolvedWsl || resolvedPlatform === 'win32') {
+		return [
+			[
+				'powershell.exe',
+				[
+					'-NoProfile',
+					'-NonInteractive',
+					'-Command',
+					`Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak(${quotePowerShellArgument(message)})`,
+				],
+			],
+		];
+	}
+
+	if (resolvedPlatform === 'darwin') {
+		return [['say', [message]]];
+	}
+
+	return [
+		['spd-say', [message]],
+		['espeak-ng', [message]],
+		['espeak', [message]],
+	];
+}
+
+/**
+ Speaks an alert message asynchronously using the platform text-to-speech command.
+ Tries fallback commands in order when earlier binaries are unavailable.
+ */
+export async function speakMessage(
+	message: string,
+	platform?: NodeJS.Platform,
+	isWsl?: boolean,
+	spawnDetached: (
+		command: string,
+		arguments_: string[],
+	) => Promise<Result<void>> = defaultSpawnDetached,
+): Promise<Result<void>> {
+	const commands = speechCommandsForMessage(message, platform, isWsl);
+	let lastFailure: Result<void> = failure('No speech command available.');
+	for (const [command, arguments_] of commands) {
+		// eslint-disable-next-line no-await-in-loop -- Fallback speech commands run only if the previous one fails to spawn.
+		const result = await spawnDetached(command, arguments_);
+		if (result.ok) {
+			return result;
+		}
+
+		lastFailure = result;
+	}
+
+	return lastFailure;
+}
+
+/**
 Starts a detached operating-system process.
 */
 async function defaultSpawnDetached(
@@ -260,7 +347,11 @@ async function defaultSpawnDetached(
 	return new Promise(resolve => {
 		let child;
 		try {
-			child = spawn(command, arguments_, {stdio: 'ignore', detached: true});
+			child = spawn(command, arguments_, {
+				stdio: 'ignore',
+				detached: true,
+				windowsHide: true,
+			});
 		} catch (error) {
 			resolve(failure(errorMessage(error)));
 			return;

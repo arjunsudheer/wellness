@@ -101,14 +101,14 @@ void test('executeWorkflowTool enforces the allowlist and Zod schema validation'
 			setAlertsEnabled: enabled => ({
 				workflow: '',
 				remainingSeconds: 0,
-				muted: !enabled,
+				alertsEnabled: enabled,
 				running: false,
 			}),
 			stopWorkflow: () => failure('unused'),
 			getTimerSnapshot: () => ({
 				workflow: '',
 				remainingSeconds: 0,
-				muted: false,
+				alertsEnabled: true,
 				running: false,
 			}),
 		});
@@ -157,7 +157,7 @@ void test('sandbox client runs tool calls in user space over stdio RPC', async (
 		const snapshot: TimerSnapshot = {
 			workflow: '',
 			remainingSeconds: 0,
-			muted: false,
+			alertsEnabled: true,
 			running: false,
 		};
 
@@ -202,7 +202,7 @@ rl.on('line', line => {
 					const found = await store.read(name);
 					return found.ok ? success(found.value) : found;
 				},
-				setAlertsEnabled: enabled => ({...snapshot, muted: !enabled}),
+				setAlertsEnabled: enabled => ({...snapshot, alertsEnabled: enabled}),
 				stopWorkflow: () => failure('No workflow is running.'),
 				getTimerSnapshot: () => ({...snapshot}),
 			},
@@ -238,14 +238,14 @@ void test('sandbox client reports unexpected worker exits with stderr details', 
 				setAlertsEnabled: enabled => ({
 					workflow: '',
 					remainingSeconds: 0,
-					muted: !enabled,
+					alertsEnabled: enabled,
 					running: false,
 				}),
 				stopWorkflow: () => failure('unused'),
 				getTimerSnapshot: () => ({
 					workflow: '',
 					remainingSeconds: 0,
-					muted: false,
+					alertsEnabled: true,
 					running: false,
 				}),
 			},
@@ -273,14 +273,14 @@ void test('sandbox client times out unresponsive worker requests and disposes cl
 				setAlertsEnabled: enabled => ({
 					workflow: '',
 					remainingSeconds: 0,
-					muted: !enabled,
+					alertsEnabled: enabled,
 					running: false,
 				}),
 				stopWorkflow: () => failure('unused'),
 				getTimerSnapshot: () => ({
 					workflow: '',
 					remainingSeconds: 0,
-					muted: false,
+					alertsEnabled: true,
 					running: false,
 				}),
 			},

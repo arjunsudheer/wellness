@@ -4,7 +4,7 @@ export {
 	WORKFLOW_STOPPED_MESSAGE,
 	WorkflowClock,
 } from './workflow-runner.js';
-export type {TimerSnapshot} from './workflow-runner.js';
+export type {TimerSnapshot, WorkflowClockOptions} from './workflow-runner.js';
 export {parseSpaceDelimitedList} from './workflow-input.js';
 export {errorMessage, failure, success} from './result.js';
 export type {Result} from './result.js';
