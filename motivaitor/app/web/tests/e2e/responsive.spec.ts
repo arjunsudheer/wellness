@@ -14,6 +14,11 @@ test.beforeEach(async ({ page }) => {
       return
     }
 
+    if (url.pathname === '/ai-chat/check-in') {
+      await route.fulfill({ json: { available: false } })
+      return
+    }
+
     await route.fulfill({ status: 201, body: 'OK' })
   })
 })
@@ -40,7 +45,7 @@ test('mobile layout keeps navigation, task creation, and content usable without 
 
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await expect(page.getByRole('navigation', { name: 'Your lists' })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
   await page.getByRole('button', { name: 'Close navigation menu' }).click()
 
@@ -87,7 +92,7 @@ test('shows the overdue warning when the list has overdue tasks', async ({ page 
   await expect(page.getByRole('status')).toHaveText('You Have Overdue Tasks')
 })
 
-test('task groups stack in order and can be collapsed, with sign-in in the sidebar', async ({ page }) => {
+test('task groups stack in order and can be collapsed, with no sign-in link', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
 
@@ -101,8 +106,7 @@ test('task groups stack in order and can be collapsed, with sign-in in the sideb
 
   await groups.nth(0).locator('summary').click()
   await expect(groups.nth(0)).toHaveJSProperty('open', false)
-  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible()
-  await expect(page.getByRole('main').getByRole('link', { name: 'Sign in' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveCount(0)
 })
 
 test('theme choice persists and the AI coach uses the motivAItor heading', async ({ page }) => {
@@ -135,24 +139,6 @@ test('theme choice persists and the AI coach uses the motivAItor heading', async
   await page.getByRole('button', { name: 'Light', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await expect.poll(() => page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
-})
-
-test('login and registration forms fit a mobile viewport and link between routes', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/login')
-
-  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
-  await expect(page.getByLabel('Email')).toBeVisible()
-  await page.getByRole('link', { name: 'Create an account' }).click()
-  await expect(page).toHaveURL('/register')
-  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible()
-  await expect(page.getByLabel('Name')).toBeVisible()
-
-  const dimensions = await page.evaluate(() => ({
-    viewport: document.documentElement.clientWidth,
-    content: document.documentElement.scrollWidth,
-  }))
-  expect(dimensions.content).toBeLessThanOrEqual(dimensions.viewport)
 })
 
 test('unknown routes show a mobile-friendly 404 with a route home', async ({ page }) => {

@@ -1,5 +1,3 @@
-'use client'
-
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import axios from 'axios'
 import {
@@ -183,11 +181,15 @@ export default function App() {
 
   const handleAddTodoList = useCallback(
     async (name: string) => {
-      const ids = Array.from(todoLists.keys())
-      const nextId = ids.length > 0 ? Math.max(...ids) + 1 : 1
       try {
-        await axios.post(apiUrl('/addToDoList'), { id: String(nextId), name })
-        setTodoLists((current) => new Map(current).set(nextId, name))
+        const res = await axios.post<{ id: number; name: string }>(apiUrl('/addToDoList'), { name })
+        const createdId = res.data?.id
+        const createdName = res.data?.name ?? name
+        if (typeof createdId === 'number') {
+          setTodoLists((current) => new Map(current).set(createdId, createdName))
+        } else {
+          await loadListAndTasks(activeList)
+        }
         setErrorMessage('')
         return true
       } catch (error) {
@@ -196,7 +198,7 @@ export default function App() {
         return false
       }
     },
-    [todoLists],
+    [activeList, loadListAndTasks],
   )
 
   const handleDeleteTodoList = useCallback(

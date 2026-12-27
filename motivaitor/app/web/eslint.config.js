@@ -7,12 +7,11 @@ import { globalIgnores } from 'eslint/config'
 export default tseslint.config([
   globalIgnores([
     'dist',
-    '**/.next/**',
+    'coverage',
     'out/**',
     'test-results/**',
     'playwright-report/**',
     'blob-report/**',
-    'next-env.d.ts',
   ]),
   {
     files: ['**/*.{ts,tsx}'],
@@ -22,7 +21,7 @@ export default tseslint.config([
       reactHooks.configs['recommended-latest'],
     ],
     languageOptions: {
-      ecmaVersion: 2020,
+      ecmaVersion: 2022,
       globals: globals.browser,
     },
   },

@@ -1,8 +1,5 @@
-'use client'
-
 import { useState, type FormEvent } from 'react'
-import Link from 'next/link'
-import { FiList, FiLogIn, FiMenu, FiPlus, FiSettings, FiTrash2, FiX } from 'react-icons/fi'
+import { FiList, FiMenu, FiPlus, FiSettings, FiTrash2, FiX } from 'react-icons/fi'
 
 type Props = {
   todoLists: Map<number, string>
@@ -133,13 +130,6 @@ export default function Sidebar({
             <FiSettings aria-hidden="true" size={17} />
             Settings
           </button>
-          <Link
-            href="/login"
-            className="mt-3 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold text-slate-600 transition hover:bg-emerald-50 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-100"
-          >
-            <FiLogIn aria-hidden="true" size={17} />
-            Sign in
-          </Link>
         </div>
       </aside>
 
