@@ -1,0 +1,166 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-motivaitor}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./app/api/src/initialize_db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks:
+      - db_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-motivaitor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./app/api
+      target: dev
+    depends_on:
+      db:
+        condition: service_healthy
+      agent:
+        condition: service_started
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-motivaitor}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      APP_AGENT_ENABLED: ${APP_AGENT_ENABLED:-true}
+      AGENT_BASE_URL: http://agent:8082
+      APP_CHECKIN_CRON: ${APP_CHECKIN_CRON:-0 0 17 * * *}
+      APP_CHECKIN_ZONE: ${APP_CHECKIN_ZONE:-America/Los_Angeles}
+      APP_CHECKIN_HOUR: ${APP_CHECKIN_HOUR:-17}
+      APP_STATUS_REFRESH_CRON: ${APP_STATUS_REFRESH_CRON:-0 0 0 * * *}
+      APP_LOG_PATH: /app/logs
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    volumes:
+      - ./app/api/src:/app/src
+      - ./app/api/pom.xml:/app/pom.xml
+      - ${APP_LOG_DIR:-./logs}:/app/logs
+      - api_m2_cache:/root/.m2
+    networks:
+      - edge_net
+      - db_net
+      - agent_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: ./app/agent
+      target: dev
+    depends_on:
+      llama-cpp:
+        condition: service_started
+    environment:
+      APP_AI_ENABLED: ${APP_AI_ENABLED:-true}
+      API_BASE_URL: http://api:8080
+      EMBABEL_DEFAULT_LLM: ${EMBABEL_DEFAULT_LLM:-gemma-4-e2b-it}
+      LLAMA_CPP_BASE_URL: http://llama-cpp:8081
+      LLAMA_CPP_API_KEY: ${LLAMA_CPP_API_KEY:-not-required}
+      EMBABEL_CUSTOM_MODELS: ${EMBABEL_CUSTOM_MODELS:-gemma-4-e2b-it}
+      APP_CHECKIN_ZONE: ${APP_CHECKIN_ZONE:-America/Los_Angeles}
+      APP_LOGGING_ENABLED: ${APP_LOGGING_ENABLED:-true}
+    volumes:
+      - ./app/agent/src:/app/src
+      - ./app/agent/pom.xml:/app/pom.xml
+      - agent_m2_cache:/root/.m2
+    # Sandbox hardening: internal networks only (no DB, no internet), no host port,
+    # dropped Linux capabilities, no-new-privileges, restricted /tmp, resource caps.
+    networks:
+      - agent_net
+      - llm_net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 2.0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8082/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  llama-cpp:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    volumes:
+      - ${HF_HOME:-~/.cache/huggingface}/hub/models--unsloth--gemma-4-E2B-it-GGUF:/models:ro
+    command:
+      - -m
+      - /models/snapshots/${LLAMA_MODEL_SNAPSHOT:-0314792d7f1f7e229411f620751375812bb9faf2}/${LLAMA_MODEL_FILE:-gemma-4-E2B-it-UD-Q4_K_XL.gguf}
+      - --alias
+      - ${EMBABEL_DEFAULT_LLM:-gemma-4-e2b-it}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --ctx-size
+      - ${LLAMA_CTX_SIZE:-8192}
+      - --jinja
+    networks:
+      - llm_net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./app/web
+      target: dev
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
+      CHOKIDAR_USEPOLLING: ${CHOKIDAR_USEPOLLING:-true}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    volumes:
+      - ./app/web:/app
+      - /app/node_modules
+    networks:
+      - edge_net
+    restart: unless-stopped
+
+networks:
+  edge_net:
+  db_net:
+    internal: true
+  agent_net:
+    internal: true
+  llm_net:
+    internal: true
+
+volumes:
+  postgres_data:
+  api_m2_cache:
+  agent_m2_cache:
