@@ -1,6 +1,6 @@
 import {spawn, type ChildProcess} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access, readdir} from 'node:fs/promises';
+import {access} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -29,7 +29,6 @@ export type LlamaServerOptions = {
 	baseUrl?: string;
 	model?: string;
 	binaryPath?: string;
-	cacheDir?: string;
 	hfRepo?: string;
 	host?: string;
 	startupTimeoutMs?: number;
@@ -38,12 +37,11 @@ export type LlamaServerOptions = {
 	fetchImpl?: typeof fetch;
 	spawnImpl?: typeof spawn;
 	accessImpl?: (filePath: string, mode?: number) => Promise<void>;
-	readdirImpl?: (directoryPath: string) => Promise<string[]>;
 };
 
 export type LlamaServer = {
 	/**
-	Validates server and model exist, spawning local `llama serve` if needed.
+	Validates the server exists, spawning local `llama serve -hf` if needed.
 	*/
 	ensureReady: () => Promise<Result<void>>;
 	/**
@@ -71,22 +69,6 @@ export function resolveLlamaBinaryPath(
 			: path.join(home, ...DEFAULT_LLAMA_DIR_PARTS);
 	const executable = platform === 'win32' ? 'llama.exe' : 'llama';
 	return path.join(installDirectory, executable);
-}
-
-/**
- Resolves the local `llama.cpp` model cache directory.
- @param environment Environment mapping to read `LLAMA_CACHE` from.
- @param home Home directory override for tests.
- @returns Path to the cache directory where downloaded GGUF models are stored.
- */
-export function resolveLlamaCacheDirectory(
-	environment: NodeJS.ProcessEnv = process.env,
-	home: string = os.homedir(),
-): string {
-	const customCache = environment['LLAMA_CACHE']?.trim() ?? '';
-	return customCache.length > 0
-		? trimTrailingSeparators(customCache, ['/', '\\'])
-		: path.join(home, '.cache', 'llama.cpp');
 }
 
 /**
@@ -229,113 +211,9 @@ export async function checkServerExists(
 }
 
 /**
- Checks that the configured model exists (via `/v1/models` if server is up, or local `llama.cpp` cache otherwise).
- Never installs or downloads the model.
- @param options Optional endpoint, model name, Hugging Face repo, cache directory, and test doubles.
- @returns Success if the model is available, or an actionable error message if missing.
- */
-export async function checkModelExists(
-	options: Pick<
-		LlamaServerOptions,
-		'baseUrl' | 'model' | 'hfRepo' | 'cacheDir' | 'fetchImpl' | 'readdirImpl'
-	> = {},
-): Promise<Result<void>> {
-	const defaults = resolveLlamaServerConfig();
-	const baseUrl = trimTrailingSeparators(options.baseUrl ?? defaults.baseUrl);
-	const model = options.model ?? defaults.model;
-	const hfRepository = options.hfRepo ?? DEFAULT_GEMMA_HF_REPO;
-	const fetchImpl = options.fetchImpl ?? fetch;
-
-	if (await isServerHealthy(baseUrl, fetchImpl)) {
-		try {
-			const response = await fetchImpl(`${baseUrl}/models`, {
-				signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
-			});
-			if (!response.ok) {
-				return {
-					ok: false,
-					message: `Could not verify model '${model}' at ${baseUrl}/models (HTTP ${response.status}).`,
-				};
-			}
-
-			const body = (await response.json()) as {
-				data?: Array<{id?: string}>;
-			};
-			const ids = (body.data ?? [])
-				.map(entry => entry.id ?? '')
-				.filter(id => id.length > 0);
-			const target = model.toLowerCase();
-			const hasModel = ids.some(id => {
-				const lowered = id.toLowerCase();
-				return (
-					lowered === target ||
-					lowered.includes(target) ||
-					hfRepository.toLowerCase().includes(lowered)
-				);
-			});
-			if (!hasModel) {
-				return {
-					ok: false,
-					message: `Model '${model}' was not found on ${baseUrl}. Available models: ${ids.length > 0 ? ids.join(', ') : '(none)'}.`,
-				};
-			}
-
-			return {ok: true, value: undefined};
-		} catch (error) {
-			const detail = error instanceof Error ? error.message : String(error);
-			return {
-				ok: false,
-				message: `Could not verify model '${model}' at ${baseUrl}: ${detail}`,
-			};
-		}
-	}
-
-	if (!isLoopbackUrl(baseUrl)) {
-		return {
-			ok: false,
-			message: `Could not reach LLM server at ${baseUrl} to verify model '${model}'.`,
-		};
-	}
-
-	const cacheDirectory = options.cacheDir ?? resolveLlamaCacheDirectory();
-	const readdirImpl = options.readdirImpl ?? readdir;
-	let entries: string[];
-	try {
-		entries = await readdirImpl(cacheDirectory);
-	} catch {
-		return {
-			ok: false,
-			message: `Model '${model}' (${hfRepository}) was not found in ${cacheDirectory}. Download the model or rerun ./install.sh.`,
-		};
-	}
-
-	const needle = model.toLowerCase();
-	const repositorySlug = (hfRepository.split(':', 1)[0] ?? '')
-		.split('/')
-		.at(-1)
-		?.toLowerCase();
-	const isFound = entries.some(entry => {
-		const lowered = entry.toLowerCase();
-		return (
-			lowered.endsWith('.gguf') &&
-			(lowered.includes(needle) ||
-				(repositorySlug !== undefined &&
-					repositorySlug !== '' &&
-					lowered.includes(repositorySlug)))
-		);
-	});
-
-	return isFound
-		? {ok: true, value: undefined}
-		: {
-				ok: false,
-				message: `Model '${model}' (${hfRepository}) was not found in ${cacheDirectory}. Download the model or rerun ./install.sh.`,
-			};
-}
-
-/**
- Creates an internal `llama.cpp` server manager that validates server & model existence
- and automatically spawns local `llama serve` when not already running.
+ Creates an internal `llama.cpp` server manager that validates server existence
+ and automatically spawns local `llama serve -hf` when not already running.
+ `llama serve -hf` checks the local cache and downloads the model if missing.
  @param options Optional server configuration and test doubles.
  @returns Handle with `ensureReady()` and `stop()` methods.
  */
@@ -387,22 +265,6 @@ export function createLlamaServer(
 					error: serverCheck.message,
 				});
 				return serverCheck;
-			}
-
-			const modelCheck = await checkModelExists({
-				...options,
-				baseUrl,
-				model,
-				hfRepo: hfRepository,
-				fetchImpl,
-			});
-			if (!modelCheck.ok) {
-				logger.error('agent', 'llama.model_check.failed', {
-					baseUrl,
-					model,
-					error: modelCheck.message,
-				});
-				return modelCheck;
 			}
 
 			if (

@@ -3,7 +3,6 @@ import type {ChildProcess, spawn} from 'node:child_process';
 import test from 'node:test';
 import {
 	buildLlamaServeArgs as buildLlamaServeArguments,
-	checkModelExists,
 	checkServerExists,
 	createLlamaCppModel,
 	createLlamaServer,
@@ -103,7 +102,7 @@ void test('isLoopbackUrl and buildLlamaServeArgs build expected llama serve opti
 	);
 });
 
-void test('checkServerExists and checkModelExists report missing binary or model clearly', async () => {
+void test('checkServerExists reports missing binary clearly', async () => {
 	const missingServer = await checkServerExists({
 		baseUrl: 'http://127.0.0.1:9931/v1',
 		binaryPath: '/missing/llama',
@@ -116,59 +115,21 @@ void test('checkServerExists and checkModelExists report missing binary or model
 	});
 	assert.equal(missingServer.ok, false);
 	assert.match(missingServer.message, /not found/iv);
-
-	const missingModel = await checkModelExists({
-		baseUrl: 'http://127.0.0.1:9931/v1',
-		model: 'gemma-4-e2b',
-		cacheDir: '/empty/cache',
-		async fetchImpl() {
-			throw new Error('offline');
-		},
-		readdirImpl: async () => [],
-	});
-	assert.equal(missingModel.ok, false);
-	assert.match(missingModel.message, /not found/iv);
-
-	const missingRemoteModel = await checkModelExists({
-		baseUrl: 'https://llm.example.com/v1',
-		model: 'gemma-4-e2b',
-		async fetchImpl(input) {
-			const url =
-				typeof input === 'string'
-					? input
-					: input instanceof URL
-						? input.href
-						: input.url;
-			if (url.endsWith('/health')) {
-				return new Response('ok', {status: 200});
-			}
-
-			return Response.json(
-				{data: [{id: 'other-model'}]},
-				{
-					status: 200,
-				},
-			);
-		},
-	});
-	assert.equal(missingRemoteModel.ok, false);
-	assert.match(missingRemoteModel.message, /other-model/v);
 });
 
-void test('createLlamaServer auto-spawns only when binary and model exist, waits for health, and stops managed child', async () => {
+void test('createLlamaServer auto-spawns llama serve -hf when server is not running, waits for health, and stops managed child', async () => {
 	let isHealthy = false;
 	let spawnCount = 0;
+	let spawnedArguments: string[] | undefined;
 	const fakeChild = createFakeChild();
 
 	const server = createLlamaServer({
 		baseUrl: 'http://127.0.0.1:9931/v1',
 		model: 'gemma-4-e2b',
 		binaryPath: '/opt/llama/llama',
-		cacheDir: '/cache',
 		pollIntervalMs: 5,
 		startupTimeoutMs: 1000,
 		accessImpl: async () => undefined,
-		readdirImpl: async () => ['unsloth_gemma-4-E2B-it-GGUF.gguf'],
 		async fetchImpl(input) {
 			const url =
 				typeof input === 'string'
@@ -189,8 +150,9 @@ void test('createLlamaServer auto-spawns only when binary and model exist, waits
 				},
 			);
 		},
-		spawnImpl: (() => {
+		spawnImpl: ((_command: string, arguments_: string[]) => {
 			spawnCount += 1;
+			spawnedArguments = arguments_;
 			setTimeout(() => {
 				isHealthy = true;
 			}, 10);
@@ -201,6 +163,11 @@ void test('createLlamaServer auto-spawns only when binary and model exist, waits
 	const ready = await server.ensureReady();
 	assert.equal(ready.ok, true);
 	assert.equal(spawnCount, 1);
+	assert.deepEqual(spawnedArguments?.slice(0, 3), [
+		'serve',
+		'-hf',
+		'unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL',
+	]);
 
 	const secondReady = await server.ensureReady();
 	assert.equal(secondReady.ok, true);
