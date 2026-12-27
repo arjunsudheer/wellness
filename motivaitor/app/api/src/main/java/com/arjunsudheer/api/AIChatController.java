@@ -1,109 +1,114 @@
 package com.arjunsudheer.api;
 
-import com.microsoft.semantickernel.Kernel;
-import com.google.cloud.vertexai.VertexAI;
-import com.microsoft.semantickernel.aiservices.google.chatcompletion.GeminiChatCompletion;
-import com.microsoft.semantickernel.orchestration.InvocationContext;
-import com.microsoft.semantickernel.orchestration.InvocationReturnMode;
-import com.microsoft.semantickernel.orchestration.ToolCallBehavior;
-import com.microsoft.semantickernel.plugin.KernelPlugin;
-import com.microsoft.semantickernel.plugin.KernelPluginFactory;
-import com.microsoft.semantickernel.services.chatcompletion.ChatCompletionService;
-import com.microsoft.semantickernel.services.chatcompletion.ChatHistory;
-import com.microsoft.semantickernel.services.chatcompletion.ChatMessageContent;
+import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
-import java.time.LocalDate;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import com.arjunsudheer.api.dto.ChatRequest;
+import com.arjunsudheer.api.dto.ChatResponse;
+import com.arjunsudheer.api.dto.CheckInResponse;
 
 @RestController
 public class AIChatController {
-        private final ChatCompletionService chatService;
-        private final Kernel chatKernel;
 
-        private final Map<String, ChatHistory> userChatHistories = new ConcurrentHashMap<>();
+    private final boolean agentEnabled;
+    private final RestClient agentClient;
 
-        public AIChatController(
-                        @Value("${vertexai.project.id}") String projectId,
-                        @Value("${vertexai.location}") String location) {
+    public AIChatController(
+            @Value("${app.agent.enabled:true}") boolean agentEnabled,
+            @Value("${app.agent.base-url:http://localhost:8082}") String agentBaseUrl) {
+        this.agentEnabled = agentEnabled;
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(5_000);
+        requestFactory.setReadTimeout(120_000);
+        this.agentClient = RestClient.builder()
+                .baseUrl(agentBaseUrl)
+                .requestFactory(requestFactory)
+                .build();
+    }
 
-                try {
-                        // Create the VertexAI client object
-                        VertexAI vertexAIClient = new VertexAI(projectId, location);
-
-                        // Initialize Gemini Chat Service with the VertexAI client
-                        this.chatService = GeminiChatCompletion.builder()
-                                        .withVertexAIClient(vertexAIClient)
-                                        .withModelId("gemini-2.0-flash-lite-001")
-                                        .build();
-
-                        KernelPlugin toDoPlugin = KernelPluginFactory.createFromObject(new ToDoPlugin(), "ToDoPlugin");
-
-                        this.chatKernel = Kernel.builder().withAIService(ChatCompletionService.class, this.chatService)
-                                        .withPlugin(toDoPlugin)
-                                        .build();
-                } catch (Exception e) {
-                        throw new RuntimeException("Failed to initialize Vertex AI client", e);
-                }
+    @GetMapping("/ai-chat/status")
+    public ResponseEntity<Map<String, Object>> status() {
+        if (!agentEnabled) {
+            return ResponseEntity.ok(Map.of(
+                    "enabled", false,
+                    "reachable", false,
+                    "message", "AI agent proxy is disabled."));
         }
 
-        @GetMapping("/ai-chat/status")
-        public String status() {
-                return "AI Chat Controller is reachable!";
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> agentStatus = agentClient.get()
+                    .uri("/ai-chat/status")
+                    .retrieve()
+                    .body(Map.class);
+            if (agentStatus == null) {
+                return ResponseEntity.ok(Map.of("enabled", true, "reachable", true));
+            }
+            return ResponseEntity.ok(agentStatus);
+        } catch (RestClientException ex) {
+            return ResponseEntity.ok(Map.of(
+                    "enabled", true,
+                    "reachable", false,
+                    "message", "Sandboxed AI agent is not reachable."));
+        }
+    }
+
+    @GetMapping("/ai-chat/check-in")
+    public ResponseEntity<CheckInResponse> checkIn(
+            @RequestParam(defaultValue = "default-session") String sessionId) {
+        if (!agentEnabled) {
+            return ResponseEntity.ok(new CheckInResponse(false, null, null, 0, 0));
         }
 
-        @PostMapping("/ai-chat")
-        public ResponseEntity<?> chat(@RequestBody Map<String, String> payload) {
-                if (chatService == null) {
-                        return ResponseEntity.status(500).body("AI Service is not initialized.");
-                }
-
-                String userPrompt = payload.get("prompt");
-                String sessionId = payload.getOrDefault("sessionId", "default-session");
-
-                if (userPrompt == null || userPrompt.isEmpty()) {
-                        return ResponseEntity.badRequest().body("Prompt is required.");
-                }
-
-                ChatHistory chatHistory = userChatHistories.computeIfAbsent(sessionId, k -> new ChatHistory());
-
-                try {
-                        // LLM response
-                        if (chatHistory.getMessages().isEmpty()) {
-                                String currentDate = LocalDate.now().toString();
-                                String systemPrompt = "You are a helpful AI assistant. The current date is "
-                                                + currentDate
-                                                + ". Use this date for reference if the user does not give a specific date in the YYYY-MM-DD format."
-                                                + "When a user gives a large task, break it down into smaller, actionable steps. Make sure to adjust the to do item name and due date accordingly."
-                                                + "For each step, suggest a tool call to perform the action. ";
-                                userPrompt = systemPrompt + "\n\n" + userPrompt;
-                        }
-                        chatHistory.addUserMessage(userPrompt);
-
-                        InvocationContext chatContext = InvocationContext.builder()
-                                        .withReturnMode(InvocationReturnMode.LAST_MESSAGE_ONLY)
-                                        .withToolCallBehavior(ToolCallBehavior.allowAllKernelFunctions(true))
-                                        .build();
-
-                        ChatMessageContent<?> llmResponse = chatService
-                                        .getChatMessageContentsAsync(chatHistory, chatKernel, chatContext)
-                                        .block()
-                                        .get(0);
-
-                        String responseText = llmResponse.getContent();
-                        chatHistory.addAssistantMessage(responseText);
-
-                        return ResponseEntity.ok(Map.of("response", responseText, "reload", "true"));
-                } catch (Exception e) {
-                        e.printStackTrace();
-                        return ResponseEntity.status(500).body("An error occurred: " + e.getMessage());
-                }
+        try {
+            CheckInResponse response = agentClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/ai-chat/check-in")
+                            .queryParam("sessionId", sessionId)
+                            .build())
+                    .retrieve()
+                    .body(CheckInResponse.class);
+            return ResponseEntity.ok(response != null ? response : new CheckInResponse(false, null, null, 0, 0));
+        } catch (RestClientException ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new CheckInResponse(false, null, null, 0, 0));
         }
+    }
+
+    @PostMapping("/ai-chat")
+    public ResponseEntity<?> chat(@RequestBody ChatRequest request) {
+        if (request == null || request.prompt() == null || request.prompt().trim().isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Prompt is required."));
+        }
+        if (!agentEnabled) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", "AI agent is disabled."));
+        }
+
+        try {
+            ChatResponse response = agentClient.post()
+                    .uri("/ai-chat")
+                    .body(request)
+                    .retrieve()
+                    .body(ChatResponse.class);
+            return ResponseEntity.ok(response);
+        } catch (RestClientResponseException ex) {
+            return ResponseEntity.status(ex.getStatusCode()).body(ex.getResponseBodyAsString());
+        } catch (RestClientException ex) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", "Could not reach the sandboxed AI agent."));
+        }
+    }
 }
