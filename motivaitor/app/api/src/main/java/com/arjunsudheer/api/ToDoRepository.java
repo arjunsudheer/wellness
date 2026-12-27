@@ -153,7 +153,7 @@ public class ToDoRepository {
                 .param("belongsTo", belongsTo)
                 .query(Integer.class)
                 .single();
-        return new ToDoItemDto(id, name, dueDate.toString(), "Completed".equals(status), status, String.valueOf(belongsTo));
+        return new ToDoItemDto(id, name, dueDate.toString(), status, belongsTo);
     }
 
     /**
@@ -230,17 +230,13 @@ public class ToDoRepository {
                 .update();
     }
 
-    // Expose both persisted `status` and derived `completed` so readers can trust the stored
-    // status column without recomputing overdue dates while preserving boolean convenience.
     private ToDoItemDto mapItem(ResultSet rs, int rowNum) throws SQLException {
         Date dueDate = rs.getDate("dueDate");
-        String status = rs.getString("status");
         return new ToDoItemDto(
                 rs.getInt("id"),
                 rs.getString("name"),
                 dueDate != null ? dueDate.toString() : "",
-                "Completed".equals(status),
-                status,
-                String.valueOf(rs.getInt("belongsTo")));
+                rs.getString("status"),
+                rs.getInt("belongsTo"));
     }
 }

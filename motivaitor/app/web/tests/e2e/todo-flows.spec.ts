@@ -4,9 +4,8 @@ type MockItem = {
   id: number
   name: string
   date: string
-  completed: boolean
   status: 'Active' | 'Completed' | 'Overdue'
-  belongsTo: string
+  belongsTo: number
 }
 
 const isLiveApi = process.env.E2E_LIVE_API === '1'
@@ -37,7 +36,7 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
       }
       if (url.pathname === '/getToDoItems') {
         const groupId = url.searchParams.get('id')
-        const filtered = groupId ? items.filter((item) => item.belongsTo === groupId) : items
+        const filtered = groupId ? items.filter((item) => item.belongsTo === Number(groupId)) : items
         await route.fulfill({ json: filtered })
         return
       }
@@ -51,7 +50,7 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
       if (url.pathname === '/deleteToDoList' && request.method() === 'DELETE') {
         const id = Number(url.searchParams.get('id'))
         delete lists[id]
-        items = items.filter((item) => item.belongsTo !== String(id))
+        items = items.filter((item) => item.belongsTo !== id)
         await route.fulfill({ status: 200, body: 'Deleted' })
         return
       }
@@ -59,16 +58,15 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
         const body = request.postDataJSON() as {
           name: string
           dueDate: string
-          status: string
-          belongsTo: string
+          status: MockItem['status']
+          belongsTo: number
         }
         const created: MockItem = {
           id: nextItemId++,
           name: body.name,
           date: body.dueDate,
-          completed: body.status === 'Completed',
-          status: body.status as MockItem['status'],
-          belongsTo: String(body.belongsTo),
+          status: body.status,
+          belongsTo: Number(body.belongsTo),
         }
         items.push(created)
         await route.fulfill({ status: 201, json: created })
@@ -87,7 +85,6 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
                 ...item,
                 name: body.name,
                 date: body.dueDate,
-                completed: body.status === 'Completed',
                 status: body.status as MockItem['status'],
               }
             : item,
@@ -97,8 +94,11 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
         return
       }
       if (url.pathname === '/deleteCompletedToDoItems' && request.method() === 'DELETE') {
+        const groupId = url.searchParams.get('id')
         const before = items.length
-        items = items.filter((item) => !item.completed)
+        items = items.filter(
+          (item) => !(item.status === 'Completed' && (!groupId || item.belongsTo === Number(groupId))),
+        )
         await route.fulfill({ status: 200, json: { deletedCount: before - items.length } })
         return
       }
@@ -111,9 +111,8 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
           id: nextItemId++,
           name: 'Coach-suggested step',
           date: '2099-01-15',
-          completed: false,
           status: 'Active',
-          belongsTo: '0',
+          belongsTo: 0,
         })
         await route.fulfill({
           status: 200,
@@ -207,6 +206,59 @@ test.describe('motivAItor CRUD and AI coach flows', () => {
     await page.getByLabel('Mark as complete').click()
     await page.getByRole('button', { name: 'Clear' }).click()
     await expect(page.getByLabel('Task name: Disposable task')).not.toBeVisible()
+  })
+
+  test('edits task name and due date inline and persists across page reload', async ({ page }) => {
+    await page.goto('/')
+    const groupName = await createAndSelectGroup(page)
+
+    await page.getByRole('button', { name: 'Add task' }).click()
+    await page.getByLabel('Task name').fill('Initial task')
+    await page.getByLabel('Due date').fill('2099-06-01')
+    await page.getByRole('button', { name: 'Create task' }).click()
+    await expect(page.getByLabel('Task name: Initial task')).toBeVisible()
+
+    const namePatch = page.waitForResponse(
+      (res) => res.url().includes('/updateToDoItem') && res.request().method() === 'PATCH',
+    )
+    await page.getByLabel('Task name: Initial task').fill('Edited task')
+    expect((await namePatch).status()).toBe(200)
+    await expect(page.getByLabel('Task name: Edited task')).toHaveValue('Edited task')
+
+    const datePatch = page.waitForResponse(
+      (res) => res.url().includes('/updateToDoItem') && res.request().method() === 'PATCH',
+    )
+    await page.getByLabel('Due date for Edited task').fill('2099-07-15')
+    expect((await datePatch).status()).toBe(200)
+
+    await page.reload()
+    const nav = page.getByRole('navigation', { name: 'Your lists' })
+    await expect(nav.getByText(groupName)).toBeVisible()
+    await nav.getByText(groupName).click()
+
+    await expect(page.getByLabel('Task name: Edited task')).toHaveValue('Edited task')
+    await expect(page.getByLabel('Due date for Edited task')).toHaveValue('2099-07-15')
+  })
+
+  test('moves a task to Overdue when its due date is edited into the past', async ({ page }) => {
+    await page.goto('/')
+    await createAndSelectGroup(page)
+
+    await page.getByRole('button', { name: 'Add task' }).click()
+    await page.getByLabel('Task name').fill('Rescheduled task')
+    await page.getByLabel('Due date').fill('2099-08-01')
+    await page.getByRole('button', { name: 'Create task' }).click()
+    await expect(page.locator('main header').getByRole('status')).toHaveText("You're on Track")
+
+    const datePatch = page.waitForResponse(
+      (res) => res.url().includes('/updateToDoItem') && res.request().method() === 'PATCH',
+    )
+    await page.getByLabel('Due date for Rescheduled task').fill('2000-01-01')
+    expect((await datePatch).status()).toBe(200)
+
+    await expect(page.locator('main header').getByRole('status')).toHaveText('You Have Overdue Tasks')
+    await page.locator('details summary', { hasText: 'Overdue' }).click()
+    await expect(page.getByLabel('Task name: Rescheduled task')).toBeVisible()
   })
 
   test('sends a prompt to the AI coach and reloads updated tasks', async ({ page }) => {

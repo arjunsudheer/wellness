@@ -98,8 +98,8 @@ class ToDoToolsTest {
                 .andRespond(withSuccess("{\"0\":\"My Tasks\",\"1\":\"Work\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://localhost:8080/getToDoItems"))
                 .andRespond(withSuccess(
-                        "[{\"id\":10,\"name\":\"Old task\",\"date\":\"2026-12-20\",\"completed\":false,\"status\":\"Overdue\",\"belongsTo\":\"0\"},"
-                                + "{\"id\":11,\"name\":\"Future task\",\"date\":\"2026-12-30\",\"completed\":false,\"status\":\"Active\",\"belongsTo\":\"1\"}]",
+                        "[{\"id\":10,\"name\":\"Old task\",\"date\":\"2026-12-20\",\"status\":\"Overdue\",\"belongsTo\":0},"
+                                + "{\"id\":11,\"name\":\"Future task\",\"date\":\"2026-12-30\",\"status\":\"Active\",\"belongsTo\":1}]",
                         MediaType.APPLICATION_JSON));
 
         String all = tools.listToDoItems("");
@@ -112,7 +112,7 @@ class ToDoToolsTest {
                 .andRespond(withSuccess("{\"0\":\"My Tasks\",\"1\":\"Work\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://localhost:8080/getToDoItems?id=1"))
                 .andRespond(withSuccess(
-                        "[{\"id\":11,\"name\":\"Future task\",\"date\":\"2026-12-30\",\"completed\":false,\"status\":\"Active\",\"belongsTo\":\"1\"}]",
+                        "[{\"id\":11,\"name\":\"Future task\",\"date\":\"2026-12-30\",\"status\":\"Active\",\"belongsTo\":1}]",
                         MediaType.APPLICATION_JSON));
 
         assertThat(tools.listToDoItems("Work")).contains("Future task").doesNotContain("Old task");
@@ -125,7 +125,7 @@ class ToDoToolsTest {
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(content().json("{\"name\":\"Meditate\",\"dueDate\":\"2026-12-27\",\"status\":\"Active\",\"belongsTo\":0}"))
                 .andRespond(withSuccess(
-                        "{\"id\":5,\"name\":\"Meditate\",\"date\":\"2026-12-27\",\"completed\":false,\"status\":\"Active\",\"belongsTo\":\"0\"}",
+                        "{\"id\":5,\"name\":\"Meditate\",\"date\":\"2026-12-27\",\"status\":\"Active\",\"belongsTo\":0}",
                         MediaType.APPLICATION_JSON));
 
         assertThat(tools.addToDoItem("Meditate", "", "")).contains("id=5").contains("2026-12-27");
@@ -144,13 +144,13 @@ class ToDoToolsTest {
     void updateToDoItemSupportsPartialUpdates() {
         server.expect(requestTo("http://localhost:8080/getToDoItems"))
                 .andRespond(withSuccess(
-                        "[{\"id\":7,\"name\":\"Draft plan\",\"date\":\"2026-12-20\",\"completed\":false,\"status\":\"Overdue\",\"belongsTo\":\"0\"}]",
+                        "[{\"id\":7,\"name\":\"Draft plan\",\"date\":\"2026-12-20\",\"status\":\"Overdue\",\"belongsTo\":0}]",
                         MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://localhost:8080/updateToDoItem"))
                 .andExpect(method(HttpMethod.PATCH))
                 .andExpect(content().json("{\"id\":7,\"name\":\"Draft plan\",\"dueDate\":\"2026-12-30\",\"status\":\"Active\"}"))
                 .andRespond(withSuccess(
-                        "{\"id\":7,\"name\":\"Draft plan\",\"date\":\"2026-12-30\",\"completed\":false,\"status\":\"Active\",\"belongsTo\":\"0\"}",
+                        "{\"id\":7,\"name\":\"Draft plan\",\"date\":\"2026-12-30\",\"status\":\"Active\",\"belongsTo\":0}",
                         MediaType.APPLICATION_JSON));
 
         assertThat(tools.updateToDoItem(7, "", "2026-12-30", ""))
@@ -162,15 +162,15 @@ class ToDoToolsTest {
 
     @Test
     void setToDoItemCompletionMarksTaskCompletedAndIncomplete() {
-        String itemsJson = "[{\"id\":8,\"name\":\"Pay bill\",\"date\":\"2026-12-28\",\"completed\":false,\"status\":\"Active\",\"belongsTo\":\"0\"},"
-                + "{\"id\":9,\"name\":\"Finished future\",\"date\":\"2026-12-30\",\"completed\":true,\"status\":\"Completed\",\"belongsTo\":\"0\"},"
-                + "{\"id\":10,\"name\":\"Finished past\",\"date\":\"2026-12-20\",\"completed\":true,\"status\":\"Completed\",\"belongsTo\":\"0\"}]";
+        String itemsJson = "[{\"id\":8,\"name\":\"Pay bill\",\"date\":\"2026-12-28\",\"status\":\"Active\",\"belongsTo\":0},"
+                + "{\"id\":9,\"name\":\"Finished future\",\"date\":\"2026-12-30\",\"status\":\"Completed\",\"belongsTo\":0},"
+                + "{\"id\":10,\"name\":\"Finished past\",\"date\":\"2026-12-20\",\"status\":\"Completed\",\"belongsTo\":0}]";
 
         server.expect(requestTo("http://localhost:8080/getToDoItems"))
                 .andRespond(withSuccess(itemsJson, MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://localhost:8080/updateToDoItem"))
                 .andExpect(content().json("{\"id\":8,\"name\":\"Pay bill\",\"dueDate\":\"2026-12-28\",\"status\":\"Completed\"}"))
-                .andRespond(withSuccess("{\"id\":8,\"name\":\"Pay bill\",\"date\":\"2026-12-28\",\"completed\":true,\"status\":\"Completed\",\"belongsTo\":\"0\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":8,\"name\":\"Pay bill\",\"date\":\"2026-12-28\",\"status\":\"Completed\",\"belongsTo\":0}", MediaType.APPLICATION_JSON));
         assertThat(tools.setToDoItemCompletion(8, true)).contains("status=Completed");
         server.verify();
 
@@ -179,7 +179,7 @@ class ToDoToolsTest {
                 .andRespond(withSuccess(itemsJson, MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://localhost:8080/updateToDoItem"))
                 .andExpect(content().json("{\"id\":9,\"name\":\"Finished future\",\"dueDate\":\"2026-12-30\",\"status\":\"Active\"}"))
-                .andRespond(withSuccess("{\"id\":9,\"name\":\"Finished future\",\"date\":\"2026-12-30\",\"completed\":false,\"status\":\"Active\",\"belongsTo\":\"0\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":9,\"name\":\"Finished future\",\"date\":\"2026-12-30\",\"status\":\"Active\",\"belongsTo\":0}", MediaType.APPLICATION_JSON));
         assertThat(tools.setToDoItemCompletion(9, false)).contains("status=Active");
         server.verify();
 
@@ -188,7 +188,7 @@ class ToDoToolsTest {
                 .andRespond(withSuccess(itemsJson, MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://localhost:8080/updateToDoItem"))
                 .andExpect(content().json("{\"id\":10,\"name\":\"Finished past\",\"dueDate\":\"2026-12-20\",\"status\":\"Overdue\"}"))
-                .andRespond(withSuccess("{\"id\":10,\"name\":\"Finished past\",\"date\":\"2026-12-20\",\"completed\":false,\"status\":\"Overdue\",\"belongsTo\":\"0\"}", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"id\":10,\"name\":\"Finished past\",\"date\":\"2026-12-20\",\"status\":\"Overdue\",\"belongsTo\":0}", MediaType.APPLICATION_JSON));
         assertThat(tools.setToDoItemCompletion(10, false)).contains("status=Overdue");
         server.verify();
     }

@@ -18,7 +18,6 @@ describe('ToDoElement', () => {
         id={1}
         initialText="Initial task"
         initialDate="2099-01-01"
-        completed={false}
         status="Active"
         onUpdate={onUpdate}
       />,
@@ -54,7 +53,6 @@ describe('ToDoElement', () => {
         id={2}
         initialText="Finish report"
         initialDate="2099-01-01"
-        completed={false}
         status="Active"
         onUpdate={onUpdate}
       />,
@@ -80,7 +78,6 @@ describe('ToDoElement', () => {
         id={3}
         initialText="Past due"
         initialDate="2000-01-01"
-        completed={false}
         status="Overdue"
         onUpdate={vi.fn()}
       />,
@@ -93,7 +90,6 @@ describe('ToDoElement', () => {
         id={3}
         initialText="Past due"
         initialDate="2000-01-01"
-        completed={true}
         status="Completed"
         onUpdate={vi.fn()}
       />,

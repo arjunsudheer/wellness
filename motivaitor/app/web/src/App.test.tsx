@@ -71,7 +71,7 @@ describe('App', () => {
           name: 'Write tests',
           dueDate: '2099-12-31',
           status: 'Active',
-          belongsTo: '0',
+          belongsTo: 0,
         },
       )
     })
@@ -82,9 +82,9 @@ describe('App', () => {
       if (url.endsWith('/getToDoLists')) return response({ '0': 'My Tasks' })
       if (url.endsWith('/ai-chat/check-in')) return response({ available: false })
       return response([
-        { id: 1, name: 'Upcoming task', date: '2099-06-01', completed: false, status: 'Active', belongsTo: '0' },
-        { id: 2, name: 'Late task', date: '2000-01-01', completed: false, status: 'Overdue', belongsTo: '0' },
-        { id: 3, name: 'Finished task', date: '2099-06-01', completed: true, status: 'Completed', belongsTo: '0' },
+        { id: 1, name: 'Upcoming task', date: '2099-06-01', status: 'Active', belongsTo: 0 },
+        { id: 2, name: 'Late task', date: '2000-01-01', status: 'Overdue', belongsTo: 0 },
+        { id: 3, name: 'Finished task', date: '2099-06-01', status: 'Completed', belongsTo: 0 },
       ])
     })
 
@@ -105,8 +105,6 @@ describe('App', () => {
   })
 
   it('creates a list using the server-generated id and deletes custom lists', async () => {
-    vi.mocked(axios.post).mockResolvedValue(response({ id: 2 }))
-
     renderApp()
     await screen.findByRole('button', { name: 'Work' })
 
@@ -129,7 +127,7 @@ describe('App', () => {
     vi.mocked(axios.get).mockImplementation(async (url) => {
       if (url.endsWith('/getToDoLists')) return response({ '0': 'My Tasks' })
       if (url.endsWith('/ai-chat/check-in')) return response({ available: false })
-      return response([{ id: 3, name: 'Done task', date: '2099-06-01', completed: true, status: 'Completed', belongsTo: '0' }])
+      return response([{ id: 3, name: 'Done task', date: '2099-06-01', status: 'Completed', belongsTo: 0 }])
     })
 
     renderApp()
@@ -161,7 +159,7 @@ describe('App', () => {
       if (url.endsWith('/ai-chat/check-in')) return response({ available: false })
       if (config?.params?.id === 0) {
         return response([
-          { id: 1, name: 'Fallback task', date: '2099-06-01', completed: false, status: 'Active', belongsTo: '0' },
+          { id: 1, name: 'Fallback task', date: '2099-06-01', status: 'Active', belongsTo: 0 },
         ])
       }
       return response([])
@@ -171,7 +169,6 @@ describe('App', () => {
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(await screen.findByLabelText('Task name: Fallback task')).toBeInTheDocument()
 
-    // Mobile menu toggle and AI coach panel layout toggle
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }))
     fireEvent.click(screen.getByRole('button', { name: 'Close navigation menu' }))
     fireEvent.click(screen.getByRole('button', { name: 'Open AI coach' }))
@@ -179,52 +176,36 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close AI coach' }))
     unmount()
 
-    // Non-integer listId and missing default list 0
     window.history.pushState({}, '', '/?listId=abc')
     vi.mocked(axios.get).mockImplementation(async (url) => {
-      if (url.endsWith('/getToDoLists')) return response({ '1': 'Work' })
+      if (url.endsWith('/getToDoLists')) return response({ '0': 'My Tasks', '1': 'Work' })
       if (url.endsWith('/ai-chat/check-in')) return response({ available: false })
       return response([])
     })
-    const second = renderApp()
-    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/getToDoItems'), { params: { id: 0 } }))
-    second.unmount()
-
-    // Missing listId when default list 0 also does not exist
-    window.history.pushState({}, '', '/?listId=99')
     renderApp()
-    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/getToDoItems'), { params: { id: 99 } }))
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/getToDoItems'), { params: { id: 0 } }))
     window.history.pushState({}, '', '/')
   })
 
-  it('updates tasks, reloads when created list omits id, deletes active list, and ignores blank task submits', async () => {
+  it('updates tasks, deletes active list, and ignores blank task submits', async () => {
     vi.mocked(axios.get).mockImplementation(async (url) => {
       if (url.endsWith('/getToDoLists')) return response({ '0': 'My Tasks', '1': 'Work' })
       if (url.endsWith('/ai-chat/check-in')) return response({ available: false })
       return response([
-        { id: 10, name: 'Edit me', date: '2099-06-01', completed: false, status: 'Active', belongsTo: '1' },
-        { id: 11, name: 'Leave me', date: '2099-06-01', completed: false, status: 'Active', belongsTo: '1' },
+        { id: 10, name: 'Edit me', date: '2099-06-01', status: 'Active', belongsTo: 1 },
+        { id: 11, name: 'Leave me', date: '2099-06-01', status: 'Active', belongsTo: 1 },
       ])
     })
-    vi.mocked(axios.post).mockResolvedValue(response({}))
 
     renderApp()
     await screen.findByRole('button', { name: 'Work' })
 
-    // Blank task submission is ignored, and Cancel closes modal
     fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
     fireEvent.submit(screen.getByRole('button', { name: 'Create task' }).closest('form')!)
     expect(axios.post).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog', { name: 'Create a task' })).not.toBeInTheDocument()
 
-    // Add list without id triggers full reload
-    fireEvent.click(screen.getByRole('button', { name: 'New list' }))
-    fireEvent.change(screen.getByPlaceholderText('For example, Personal'), { target: { value: 'Reloaded' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Create list' }))
-    await waitFor(() => expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/addToDoList'), { name: 'Reloaded' }))
-
-    // Select list 1, update a task inline via completion toggle, then delete the active list
     fireEvent.click(screen.getByRole('button', { name: 'Work' }))
     await screen.findByLabelText('Task name: Edit me')
     fireEvent.click(screen.getAllByLabelText('Mark as complete')[0])
@@ -246,8 +227,8 @@ describe('App', () => {
       if (url.endsWith('/getToDoLists')) return response({ '0': 'My Tasks', '1': 'Work' })
       if (url.endsWith('/ai-chat/check-in')) return response({ available: false })
       return response([
-        { id: 1, name: 'Open task', date: '2099-06-01', completed: false, status: 'Active', belongsTo: '0' },
-        { id: 2, name: 'Done task', date: '2099-06-01', completed: true, status: 'Completed', belongsTo: '0' },
+        { id: 1, name: 'Open task', date: '2099-06-01', status: 'Active', belongsTo: 0 },
+        { id: 2, name: 'Done task', date: '2099-06-01', status: 'Completed', belongsTo: 0 },
       ])
     })
     vi.mocked(axios.post).mockRejectedValue(new Error('fail'))
@@ -257,22 +238,18 @@ describe('App', () => {
     renderApp()
     await screen.findByLabelText('Task name: Open task')
 
-    // Create list failure
     fireEvent.click(screen.getByRole('button', { name: 'New list' }))
     fireEvent.change(screen.getByPlaceholderText('For example, Personal'), { target: { value: 'Bad' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create list' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not create that list.')
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
 
-    // Delete list failure
     fireEvent.click(screen.getByLabelText('Delete Work'))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not delete that list.')
 
-    // Clear completed failure
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not clear completed tasks.')
 
-    // Add task failure
     fireEvent.click(screen.getByRole('button', { name: 'Add task' }))
     fireEvent.change(screen.getByLabelText('Task name'), { target: { value: 'Oops' } })
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2099-12-31' } })
@@ -280,7 +257,6 @@ describe('App', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save your task.')
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
 
-    // Update task failure
     fireEvent.click(screen.getAllByLabelText('Mark as complete')[0])
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not update your task.')
   })

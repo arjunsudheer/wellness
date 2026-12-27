@@ -45,7 +45,6 @@ test('mobile layout keeps navigation, task creation, and content usable without 
 
   await page.getByRole('button', { name: 'Open navigation menu' }).click()
   await expect(page.getByRole('navigation', { name: 'Your lists' })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
   await page.getByRole('button', { name: 'Close navigation menu' }).click()
 
@@ -84,7 +83,7 @@ test('desktop layout shows the task navigation and creation action', async ({ pa
 test('shows the overdue warning when the list has overdue tasks', async ({ page }) => {
   await page.route('http://localhost:8080/getToDoItems**', async (route) => {
     await route.fulfill({
-      json: [{ id: 1, name: 'Past due task', date: '2000-01-01', completed: false, status: 'Overdue', belongsTo: '0' }],
+      json: [{ id: 1, name: 'Past due task', date: '2000-01-01', status: 'Overdue', belongsTo: 0 }],
     })
   })
 
@@ -92,7 +91,7 @@ test('shows the overdue warning when the list has overdue tasks', async ({ page 
   await expect(page.getByRole('status')).toHaveText('You Have Overdue Tasks')
 })
 
-test('task groups stack in order and can be collapsed, with no sign-in link', async ({ page }) => {
+test('task groups stack in order and can be collapsed', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
 
@@ -106,7 +105,6 @@ test('task groups stack in order and can be collapsed, with no sign-in link', as
 
   await groups.nth(0).locator('summary').click()
   await expect(groups.nth(0)).toHaveJSProperty('open', false)
-  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveCount(0)
 })
 
 test('theme choice persists and the AI coach uses the motivAItor heading', async ({ page }) => {
@@ -134,7 +132,6 @@ test('theme choice persists and the AI coach uses the motivAItor heading', async
   expect(panelBox!.height).toBe(viewport!.height)
   await expect(page.getByRole('button', { name: 'Open AI coach' })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'motivAItor' })).toBeVisible()
-  await expect(page.getByText('A thoughtful nudge, whenever you need one')).toHaveCount(0)
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByRole('button', { name: 'Light', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')

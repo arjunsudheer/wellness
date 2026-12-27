@@ -44,13 +44,14 @@ class ToDoListControllerTest {
     @Test
     void getToDoItemsReturnsItems() throws Exception {
         when(toDoService.getToDoItems(0))
-                .thenReturn(List.of(new ToDoItemDto(1, "Write tests", "2099-12-31", false, "Active", "0")));
+                .thenReturn(List.of(new ToDoItemDto(1, "Write tests", "2099-12-31", "Active", 0)));
 
         mockMvc.perform(get("/getToDoItems").param("id", "0"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value(1))
                 .andExpect(jsonPath("$[0].name").value("Write tests"))
-                .andExpect(jsonPath("$[0].completed").value(false));
+                .andExpect(jsonPath("$[0].status").value("Active"))
+                .andExpect(jsonPath("$[0].belongsTo").value(0));
     }
 
     @Test
@@ -90,7 +91,7 @@ class ToDoListControllerTest {
     @Test
     void addToDoItemReturnsCreated() throws Exception {
         when(toDoService.createToDoItem(any()))
-                .thenReturn(new ToDoItemDto(5, "Read docs", "2099-01-01", false, "Active", "0"));
+                .thenReturn(new ToDoItemDto(5, "Read docs", "2099-01-01", "Active", 0));
 
         mockMvc.perform(post("/addToDoItem")
                         .contentType(MediaType.APPLICATION_JSON)

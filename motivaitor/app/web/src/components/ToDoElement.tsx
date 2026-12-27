@@ -6,7 +6,6 @@ type ToDoElementProps = {
   id: number
   initialText?: string
   initialDate?: string
-  completed: boolean
   status: TaskStatusValue
   onUpdate: (id: number, name: string, date: string, completed: boolean) => void
 }
@@ -15,7 +14,6 @@ export default function ToDoElement({
   id,
   initialText = '',
   initialDate = '',
-  completed,
   status,
   onUpdate,
 }: ToDoElementProps) {
@@ -23,6 +21,9 @@ export default function ToDoElement({
   const [date, setDate] = useState(initialDate)
   const [isDirty, setIsDirty] = useState(false)
   const onUpdateRef = useRef(onUpdate)
+
+  const completed = status === 'Completed'
+  const isOverdue = status === 'Overdue'
 
   useEffect(() => {
     onUpdateRef.current = onUpdate
@@ -43,8 +44,6 @@ export default function ToDoElement({
 
     return () => window.clearTimeout(timeout)
   }, [completed, date, id, isDirty, text])
-
-  const isOverdue = !completed && status === 'Overdue'
 
   return (
     <article

@@ -90,7 +90,6 @@ function TaskSection({
                   id={task.id}
                   initialText={task.name}
                   initialDate={task.date}
-                  completed={task.completed}
                   status={task.status}
                   onUpdate={onUpdate}
                 />
@@ -138,7 +137,7 @@ export default function App() {
         fetchToDoLists(),
         fetchToDoItems(listId),
       ])
-      const resolvedListId = lists.has(listId) ? listId : lists.has(0) ? 0 : listId
+      const resolvedListId = lists.has(listId) ? listId : 0
       const items = resolvedListId === listId ? requestedItems : await fetchToDoItems(resolvedListId)
       setTodoLists(lists)
       setActiveList(resolvedListId)
@@ -161,32 +160,25 @@ export default function App() {
 
   const { activeTasks, overdueTasks, completedTasks } = useMemo(
     () => ({
-      activeTasks: todoItems.filter((task) => !task.completed && task.status !== 'Overdue'),
-      overdueTasks: todoItems.filter((task) => !task.completed && task.status === 'Overdue'),
-      completedTasks: todoItems.filter((task) => task.completed),
+      activeTasks: todoItems.filter((task) => task.status === 'Active'),
+      overdueTasks: todoItems.filter((task) => task.status === 'Overdue'),
+      completedTasks: todoItems.filter((task) => task.status === 'Completed'),
     }),
     [todoItems],
   )
 
-  const handleAddTodoList = useCallback(
-    async (name: string) => {
-      try {
-        const created = await createToDoList(name)
-        if (typeof created.id === 'number') {
-          setTodoLists((current) => new Map(current).set(created.id!, created.name ?? name))
-        } else {
-          await loadListAndTasks(activeList)
-        }
-        setErrorMessage('')
-        return true
-      } catch (error) {
-        console.error('Unable to add list:', error)
-        setErrorMessage('Could not create that list. Please try again.')
-        return false
-      }
-    },
-    [activeList, loadListAndTasks],
-  )
+  const handleAddTodoList = useCallback(async (name: string) => {
+    try {
+      const created = await createToDoList(name)
+      setTodoLists((current) => new Map(current).set(created.id, created.name))
+      setErrorMessage('')
+      return true
+    } catch (error) {
+      console.error('Unable to add list:', error)
+      setErrorMessage('Could not create that list. Please try again.')
+      return false
+    }
+  }, [])
 
   const handleDeleteTodoList = useCallback(
     async (id: number) => {
@@ -200,7 +192,7 @@ export default function App() {
         if (activeList === id) {
           await loadListAndTasks(0)
         } else {
-          setTodoItems((current) => current.filter((item) => item.belongsTo !== String(id)))
+          setTodoItems((current) => current.filter((item) => item.belongsTo !== id))
         }
         setErrorMessage('')
         return true
@@ -225,7 +217,7 @@ export default function App() {
   const handleDeleteCompleted = useCallback(async () => {
     try {
       await deleteCompletedToDoItems(activeList)
-      setTodoItems((current) => current.filter((task) => !task.completed))
+      setTodoItems((current) => current.filter((task) => task.status !== 'Completed'))
       setErrorMessage('')
     } catch (error) {
       console.error('Unable to delete completed tasks:', error)
@@ -244,7 +236,7 @@ export default function App() {
           name,
           dueDate: newTaskDate,
           status: statusForTask(false, newTaskDate),
-          belongsTo: String(activeList),
+          belongsTo: activeList,
         })
         setShowAddTaskPopup(false)
         setNewTaskName('')
@@ -270,7 +262,7 @@ export default function App() {
         })
         setTodoItems((current) =>
           current.map((item) =>
-            item.id === id ? { ...item, name, date, completed, status: nextStatus } : item,
+            item.id === id ? { ...item, name, date, status: nextStatus } : item,
           ),
         )
         setErrorMessage('')

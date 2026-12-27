@@ -51,17 +51,16 @@ class ToDoServiceTest {
     }
 
     @Test
-    void getToDoItemsReturnsAllWhenGroupIdIsNullOrNegative() {
-        List<ToDoItemDto> all = List.of(new ToDoItemDto(1, "Task", "2099-01-01", false, "Active", "0"));
+    void getToDoItemsReturnsAllWhenGroupIdIsNull() {
+        List<ToDoItemDto> all = List.of(new ToDoItemDto(1, "Task", "2099-01-01", "Active", 0));
         when(repository.findAllItems()).thenReturn(all);
 
         assertThat(service.getToDoItems(null)).isEqualTo(all);
-        assertThat(service.getToDoItems(-1)).isEqualTo(all);
     }
 
     @Test
     void getToDoItemsFiltersByGroupId() {
-        List<ToDoItemDto> items = List.of(new ToDoItemDto(2, "Work Task", "2099-01-01", false, "Active", "1"));
+        List<ToDoItemDto> items = List.of(new ToDoItemDto(2, "Work Task", "2099-01-01", "Active", 1));
         when(repository.findItemsByGroup(1)).thenReturn(items);
 
         assertThat(service.getToDoItems(1)).isEqualTo(items);
@@ -142,7 +141,7 @@ class ToDoServiceTest {
     @Test
     void createToDoItemDefaultsBlankStatusToActiveAndRejectsInvalidStatus() {
         when(repository.groupExists(0)).thenReturn(true);
-        ToDoItemDto expected = new ToDoItemDto(10, "Buy milk", "2099-05-01", false, "Active", "0");
+        ToDoItemDto expected = new ToDoItemDto(10, "Buy milk", "2099-05-01", "Active", 0);
         when(repository.createItem("Buy milk", LocalDate.of(2099, 5, 1), "Active", 0)).thenReturn(expected);
 
         assertThat(service.createToDoItem(new CreateToDoItemRequest("Buy milk", "2099-05-01", "  ", 0)))
@@ -166,7 +165,7 @@ class ToDoServiceTest {
 
     @Test
     void updateToDoItemReturnsUpdatedRecord() {
-        ToDoItemDto updated = new ToDoItemDto(1, "Done task", "2099-01-01", true, "Completed", "0");
+        ToDoItemDto updated = new ToDoItemDto(1, "Done task", "2099-01-01", "Completed", 0);
         when(repository.updateItem(1, "Done task", LocalDate.of(2099, 1, 1), "Completed"))
                 .thenReturn(Optional.of(updated));
 

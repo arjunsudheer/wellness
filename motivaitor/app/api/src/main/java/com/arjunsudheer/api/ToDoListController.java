@@ -50,7 +50,7 @@ public class ToDoListController {
     /**
      * Lists to-do items, optionally filtered to a single list.
      *
-     * @param id optional list ID; omit or pass negative to fetch all lists
+     * @param id optional list ID; omit to fetch items across all lists
      * @return HTTP {@code 200} with matching items
      */
     @GetMapping("/getToDoItems")

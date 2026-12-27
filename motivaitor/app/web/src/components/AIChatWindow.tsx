@@ -19,24 +19,11 @@ const LAST_CHECKIN_KEY = 'motivaitor-last-checkin-date'
 const CHECKIN_POLL_MS = 60_000
 const MAX_TEXTAREA_HEIGHT_PX = 192
 
-let messageSequence = 0
-
-function createMessageId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  messageSequence += 1
-  return `msg-${Date.now()}-${messageSequence}`
-}
-
 function getOrCreateSessionId(): string {
   try {
     const existing = window.localStorage.getItem(SESSION_STORAGE_KEY)
     if (existing) return existing
-    const generated =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `session-${Date.now()}`
+    const generated = crypto.randomUUID()
     window.localStorage.setItem(SESSION_STORAGE_KEY, generated)
     return generated
   } catch {
@@ -72,7 +59,7 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
 
   const checkDailyCheckIn = useCallback(async () => {
     try {
-      const payload = await fetchDailyCheckIn(sessionId)
+      const payload = await fetchDailyCheckIn()
       if (!payload?.available || !payload.date || !payload.response) return
 
       const lastShownDate = window.localStorage.getItem(LAST_CHECKIN_KEY)
@@ -81,13 +68,13 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
       window.localStorage.setItem(LAST_CHECKIN_KEY, payload.date)
       setMessages((current) => [
         ...current,
-        { id: createMessageId(), sender: 'ai', text: payload.response! },
+        { id: crypto.randomUUID(), sender: 'ai', text: payload.response! },
       ])
       onOpenChangeRef.current(true)
     } catch {
       // Silently ignore check-in polling errors when AI agent/LLM is offline
     }
-  }, [sessionId])
+  }, [])
 
   useEffect(() => {
     void checkDailyCheckIn()
@@ -103,7 +90,7 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
 
     setMessages((current) => [
       ...current,
-      { id: createMessageId(), sender: 'user', text: prompt },
+      { id: crypto.randomUUID(), sender: 'user', text: prompt },
     ])
     setInput('')
     setIsSending(true)
@@ -111,7 +98,7 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
       const reply = await sendChatMessage(prompt, sessionId)
       setMessages((current) => [
         ...current,
-        { id: createMessageId(), sender: 'ai', text: reply.response },
+        { id: crypto.randomUUID(), sender: 'ai', text: reply.response },
       ])
       if (reply.reload) await onReload()
     } catch (error) {
@@ -119,7 +106,7 @@ export default function AIChatWindow({ open, onOpenChange, onReload }: AIChatWin
       const message = extractApiError(error, 'I could not reach your AI coach. Please try again.')
       setMessages((current) => [
         ...current,
-        { id: createMessageId(), sender: 'ai', text: message },
+        { id: crypto.randomUUID(), sender: 'ai', text: message },
       ])
     } finally {
       setIsSending(false)

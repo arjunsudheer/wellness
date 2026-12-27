@@ -51,13 +51,13 @@ public class ToDoService {
     }
 
     /**
-     * Returns items for a specific list, or all items when {@code groupId} is {@code null} or negative.
+     * Returns items for a specific list, or all items when {@code groupId} is {@code null}.
      *
      * @param groupId optional list ID filter
      * @return list of matching to-do items
      */
     public List<ToDoItemDto> getToDoItems(Integer groupId) {
-        if (groupId == null || groupId < 0) {
+        if (groupId == null) {
             return repository.findAllItems();
         }
         return repository.findItemsByGroup(groupId);

@@ -113,7 +113,7 @@ public class DailyCheckInService {
         List<String> incompleteTasks = new ArrayList<>();
         List<String> overdueTasks = new ArrayList<>();
         for (ToDoItemDto item : items) {
-            if (item.completed()) {
+            if ("Completed".equals(item.status())) {
                 continue;
             }
             String label = formatTaskLabel(item, groups);
@@ -199,14 +199,8 @@ public class DailyCheckInService {
         return String.join("\n", tasks.stream().map(task -> "- " + task).toList());
     }
 
-    // Default gracefully when belongsTo cannot be parsed or references a removed list.
     private static String formatTaskLabel(ToDoItemDto item, Map<Integer, String> groups) {
-        String listName = DEFAULT_GROUP_NAME;
-        try {
-            listName = groups.getOrDefault(Integer.parseInt(item.belongsTo()), DEFAULT_GROUP_NAME);
-        } catch (NumberFormatException ignored) {
-            // Keep default list label
-        }
+        String listName = groups.getOrDefault(item.belongsTo(), DEFAULT_GROUP_NAME);
         return item.name() + " (list: " + listName + ", due: " + item.date() + ")";
     }
 }

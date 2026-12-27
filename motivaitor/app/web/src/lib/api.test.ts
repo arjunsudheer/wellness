@@ -1,7 +1,6 @@
 import axios, { type AxiosRequestHeaders, type AxiosResponse } from 'axios'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  apiUrl,
   createToDoList,
   extractApiError,
   updateToDoItem,
@@ -31,15 +30,10 @@ describe('api helpers', () => {
     vi.clearAllMocks()
   })
 
-  it('builds API URLs with or without leading slash', () => {
-    expect(apiUrl('/getToDoLists')).toBe('http://localhost:8080/getToDoLists')
-    expect(apiUrl('getToDoLists')).toBe('http://localhost:8080/getToDoLists')
-  })
+  it('returns created list record from createToDoList', async () => {
+    vi.mocked(axios.post).mockResolvedValue(ok({ id: 2, name: 'Personal' }))
 
-  it('returns an empty object when createToDoList receives empty response data', async () => {
-    vi.mocked(axios.post).mockResolvedValue(ok(undefined))
-
-    await expect(createToDoList('Personal')).resolves.toEqual({})
+    await expect(createToDoList('Personal')).resolves.toEqual({ id: 2, name: 'Personal' })
   })
 
   it('sends PATCH payload in updateToDoItem', async () => {

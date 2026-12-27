@@ -48,9 +48,9 @@ class DailyCheckInServiceTest {
         when(agentProxyClient.isEnabled()).thenReturn(false);
         when(toDoService.getToDoLists()).thenReturn(Map.of(0, "My Tasks"));
         when(toDoService.getToDoItems(null)).thenReturn(List.of(
-                new ToDoItemDto(1, "Submit taxes", "2026-12-20", false, "Overdue", "0"),
-                new ToDoItemDto(2, "Buy groceries", "2026-12-28", false, "Active", "0"),
-                new ToDoItemDto(3, "Already done", "2026-12-19", true, "Completed", "0")));
+                new ToDoItemDto(1, "Submit taxes", "2026-12-20", "Overdue", 0),
+                new ToDoItemDto(2, "Buy groceries", "2026-12-28", "Active", 0),
+                new ToDoItemDto(3, "Already done", "2026-12-19", "Completed", 0)));
 
         CheckInResponse first = service.getDailyCheckIn();
         CheckInResponse second = service.getDailyCheckIn();
@@ -77,7 +77,7 @@ class DailyCheckInServiceTest {
         when(agentProxyClient.isEnabled()).thenReturn(true);
         when(toDoService.getToDoLists()).thenReturn(Map.of(0, "My Tasks"));
         when(toDoService.getToDoItems(null)).thenReturn(List.of(
-                new ToDoItemDto(1, "Submit taxes", "2026-12-20", false, "Overdue", "0")));
+                new ToDoItemDto(1, "Submit taxes", "2026-12-20", "Overdue", 0)));
         when(agentProxyClient.promptAgent(
                 org.mockito.ArgumentMatchers.contains("Submit taxes"),
                 org.mockito.ArgumentMatchers.eq(DailyCheckInService.CHECKIN_SESSION_ID)))
@@ -96,7 +96,7 @@ class DailyCheckInServiceTest {
 
         when(toDoService.getToDoLists()).thenReturn(Map.of(0, "My Tasks"));
         when(toDoService.getToDoItems(null)).thenReturn(List.of(
-                new ToDoItemDto(1, "Completed", "2026-12-27", true, "Completed", "0")));
+                new ToDoItemDto(1, "Completed", "2026-12-27", "Completed", 0)));
 
         CheckInResponse response = service.getDailyCheckIn();
 

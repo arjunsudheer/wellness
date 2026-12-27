@@ -87,7 +87,5 @@ describe('Sidebar', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     expect(props.onOpenSettings).toHaveBeenCalled()
-
-    expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 })

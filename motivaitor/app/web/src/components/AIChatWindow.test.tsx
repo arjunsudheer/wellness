@@ -111,48 +111,47 @@ describe('AIChatWindow', () => {
     expect(textarea.style.overflowY).toBe('auto')
   })
 
-  it('falls back when randomUUID or localStorage is unavailable and polls check-ins on an interval', async () => {
+  it('falls back to default-session when localStorage is unavailable and polls check-ins on an interval', async () => {
     vi.useFakeTimers()
-    const originalCrypto = globalThis.crypto
     const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('storage blocked')
     })
 
     try {
-      Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined })
-      vi.mocked(axios.post).mockResolvedValue(response({ response: 'Fallback id reply', reload: false }))
+      vi.mocked(axios.post).mockResolvedValue(response({ response: 'Reply ok', reload: false }))
       vi.mocked(axios.get).mockRejectedValue(new Error('offline'))
 
       const onOpenChange = vi.fn()
-      const { unmount } = render(<AIChatWindow open onOpenChange={onOpenChange} onReload={vi.fn()} />)
+      render(<AIChatWindow open onOpenChange={onOpenChange} onReload={vi.fn()} />)
 
       // Flush initial check-in call and trigger interval poll
       await vi.advanceTimersByTimeAsync(60_000)
       expect(axios.get).toHaveBeenCalledTimes(2)
 
-      // Send a message using fallback message ID generator
       fireEvent.change(screen.getByLabelText('Message your AI coach'), { target: { value: 'Hi' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
       await vi.waitFor(() => {
-        expect(screen.getByText('Fallback id reply')).toBeVisible()
+        expect(screen.getByText('Reply ok')).toBeVisible()
       })
+      expect(axios.post).toHaveBeenCalledWith(
+        expect.stringContaining('/ai-chat'),
+        { prompt: 'Hi', sessionId: 'default-session' },
+      )
 
       fireEvent.click(screen.getByRole('button', { name: 'Close AI coach' }))
       expect(onOpenChange).toHaveBeenCalledWith(false)
-      unmount()
-
-      // Test non-throwing localStorage without randomUUID
-      getItemSpy.mockRestore()
-      window.localStorage.clear()
-      render(<AIChatWindow open={false} onOpenChange={onOpenChange} onReload={vi.fn()} />)
-      expect(window.localStorage.getItem('motivaitor-session-id')).toMatch(/^session-/)
-      fireEvent.click(screen.getByRole('button', { name: 'Open AI coach' }))
-      expect(onOpenChange).toHaveBeenCalledWith(true)
     } finally {
-      Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto })
       getItemSpy.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  it('opens the coach panel from the launcher button', () => {
+    const onOpenChange = vi.fn()
+    render(<AIChatWindow open={false} onOpenChange={onOpenChange} onReload={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open AI coach' }))
+    expect(onOpenChange).toHaveBeenCalledWith(true)
   })
 
   it('skips reopening check-in when already shown today and reuses existing sessionId', async () => {

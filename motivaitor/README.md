@@ -166,10 +166,12 @@ Both `agent` and `llama-cpp` run with dropped Linux capabilities (`cap_drop: [AL
 
 PostgreSQL data is persisted in the named `postgres_data` volume. On first start with an empty volume, `app/api/src/initialize_db.sql` runs via `/docker-entrypoint-initdb.d/01-init.sql` to create `ToDoGroups` and `ToDoLists`, seed `(0, 'My Tasks')`, and align `todogroups_id_seq` so newly created lists start at ID `1`. Stop containers with `docker compose down` to keep data, or run `./uninstall.sh --purge` (`docker compose down -v`) to reset from scratch.
 
-### Daily 5:00 PM check-in
+### Daily 5:00 PM check-in & midnight status refresh
 
-`DailyCheckInService` schedules a daily run at 5:00 PM (`APP_CHECKIN_CRON` / `APP_CHECKIN_ZONE`) and also checks lazily if the app starts after `APP_CHECKIN_HOUR`. It summarizes incomplete and overdue tasks across all lists, asks why overdue items are overdue, and offers to restructure them—caching one message per calendar day and appending it to your browser's `sessionId` history so follow-up replies can act on those tasks via `ToDoTools`. If `llama-cpp` is offline or disabled, a deterministic plain-text fallback summary is returned instead.
+`TaskStatusScheduler` in `app/api` transitions past-due `Active` tasks to `Overdue` on startup and every night at midnight (`APP_STATUS_REFRESH_CRON` / `APP_CHECKIN_ZONE`), so all readers trust the persisted `status` column directly.
+
+`DailyCheckInService` in `app/api` schedules a daily run at 5:00 PM (`APP_CHECKIN_CRON` / `APP_CHECKIN_ZONE`) and also checks lazily if the app starts after `APP_CHECKIN_HOUR`. It summarizes incomplete and overdue tasks across all lists, asks why overdue items are overdue, and offers to restructure them—caching one message per calendar day and sending the prompt to `agent`'s single `POST /promptAgent` endpoint under a dedicated `"daily-checkin"` session so internal prompt text does not pollute user chat histories. If `agent` or `llama-cpp` is offline or disabled, a deterministic plain-text fallback summary is returned instead.
 
 ### Core API & frontend behavior
 
-The API uses Java 25 record DTOs, HikariCP-backed `JdbcClient`, transactional service validation, and `@RestControllerAdvice` error mapping (`400`, `404`, `409`, `503`). If the sandboxed `agent` or `llama-cpp` is unreachable, `/ai-chat*` returns `503` while task CRUD continues unaffected. The frontend is a local-only React 19 + Vite 7 SPA (no authentication layer) with inline debounced edits and persistent dark/light theme selection.
+The API uses Java 25 record DTOs, HikariCP-backed `JdbcClient`, transactional service validation, and `@RestControllerAdvice` error mapping (`400`, `404`, `409`, `503`). If the sandboxed `agent` or `llama-cpp` is unreachable, `/ai-chat` returns `503` while task CRUD continues unaffected. The frontend is a local-only React 19 + Vite 7 SPA (no authentication layer) with inline debounced edits and persistent dark/light theme selection.

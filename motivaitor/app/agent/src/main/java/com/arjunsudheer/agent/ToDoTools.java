@@ -392,7 +392,7 @@ public class ToDoTools {
             String nextStatus = validatedStatus != null
                     ? validatedStatus
                     : deriveStatus(
-                            completedOverride != null ? completedOverride : existing.completed(),
+                            completedOverride != null ? completedOverride : "Completed".equals(existing.status()),
                             parsedDate,
                             LocalDate.now(clock));
 
@@ -435,14 +435,11 @@ public class ToDoTools {
     // Display the persisted status from the core API directly so reads stay consistent with
     // the midnight/startup status refresh job instead of recomputing overdue state here.
     private static String formatItem(ToDoItemDto item, Map<Integer, String> groups) {
-        String listName = resolveListName(item.belongsTo(), groups);
-        String status = (item.status() != null && !item.status().isBlank())
-                ? item.status()
-                : (item.completed() ? "Completed" : "Active");
+        String listName = groups.getOrDefault(item.belongsTo(), DEFAULT_GROUP_NAME);
         return "[id=" + item.id() + "] " + item.name()
                 + " | list=" + listName
                 + " | due=" + item.date()
-                + " | status=" + status;
+                + " | status=" + item.status();
     }
 
     // Used only on write paths (create/update/uncomplete) when choosing the initial status to persist.
@@ -451,13 +448,5 @@ public class ToDoTools {
             return "Completed";
         }
         return (dueDate != null && dueDate.isBefore(today)) ? "Overdue" : "Active";
-    }
-
-    private static String resolveListName(String belongsTo, Map<Integer, String> groups) {
-        try {
-            return groups.getOrDefault(Integer.parseInt(belongsTo), DEFAULT_GROUP_NAME);
-        } catch (NumberFormatException ex) {
-            return DEFAULT_GROUP_NAME;
-        }
     }
 }

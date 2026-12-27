@@ -9,9 +9,8 @@ export type TodoElement = {
   id: number
   name: string
   date: string
-  completed: boolean
   status: TaskStatusValue
-  belongsTo: string
+  belongsTo: number
 }
 
 export type ToDoListRecord = {
@@ -32,8 +31,8 @@ export type ChatReply = {
   reload?: boolean
 }
 
-export function apiUrl(path: string) {
-  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+function apiUrl(path: string) {
+  return `${API_BASE_URL}${path}`
 }
 
 export async function fetchToDoLists(): Promise<Map<number, string>> {
@@ -52,9 +51,9 @@ export async function fetchToDoItems(listId: number): Promise<TodoElement[]> {
   return response.data
 }
 
-export async function createToDoList(name: string): Promise<Partial<ToDoListRecord>> {
+export async function createToDoList(name: string): Promise<ToDoListRecord> {
   const response = await axios.post<ToDoListRecord>(apiUrl('/addToDoList'), { name })
-  return response.data ?? {}
+  return response.data
 }
 
 export async function deleteToDoList(id: number): Promise<void> {
@@ -65,7 +64,7 @@ export async function createToDoItem(payload: {
   name: string
   dueDate: string
   status: TaskStatusValue
-  belongsTo: string
+  belongsTo: number
 }): Promise<void> {
   await axios.post(apiUrl('/addToDoItem'), payload)
 }
@@ -83,10 +82,8 @@ export async function deleteCompletedToDoItems(listId: number): Promise<void> {
   await axios.delete(apiUrl('/deleteCompletedToDoItems'), { params: { id: listId } })
 }
 
-export async function fetchDailyCheckIn(sessionId: string): Promise<CheckInPayload> {
-  const response = await axios.get<CheckInPayload>(apiUrl('/ai-chat/check-in'), {
-    params: { sessionId },
-  })
+export async function fetchDailyCheckIn(): Promise<CheckInPayload> {
+  const response = await axios.get<CheckInPayload>(apiUrl('/ai-chat/check-in'))
   return response.data
 }
 
