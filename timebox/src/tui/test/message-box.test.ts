@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {stripVTControlCharacters} from 'node:util';
+import {createElement} from 'react';
+import {render} from 'ink-testing-library';
 import {
 	buildDivider,
 	buildTranscriptLines,
 	computeScrollbar,
+	MessageBox,
 	wrapMessage,
 } from '../message-box.js';
 
@@ -95,4 +99,36 @@ void test('buildTranscriptLines appends a non-empty blank line after each timebo
 			'<blank>',
 		],
 	);
+});
+
+void test('MessageBox scrolls transcript on arrow keys via ink-testing-library', async () => {
+	const messages = Array.from({length: 6}, (_, index) => ({
+		id: index + 1,
+		role: 'you' as const,
+		text: `line-${index + 1}`,
+	}));
+	const view = render(
+		createElement(MessageBox, {
+			messages,
+			columns: 40,
+			viewportHeight: 3,
+			allowHomeEndScroll: true,
+		}),
+	);
+	try {
+		const initial = stripVTControlCharacters(view.lastFrame() ?? '');
+		assert.match(initial, /line-6/v);
+		assert.doesNotMatch(initial, /line-1/v);
+
+		// Up arrow scrolls up by one line.
+		view.stdin.write('\u{1B}[A');
+		await new Promise(resolve => {
+			setTimeout(resolve, 10);
+		});
+		const scrolled = stripVTControlCharacters(view.lastFrame() ?? '');
+		assert.match(scrolled, /1 more below/v);
+		assert.doesNotMatch(scrolled, /line-6/v);
+	} finally {
+		view.unmount();
+	}
 });
