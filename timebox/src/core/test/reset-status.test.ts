@@ -7,7 +7,12 @@ import test from 'node:test';
 import {LOG_FILE_NAMES} from '../logger.js';
 import {WorkflowStore} from '../workflow-store.js';
 // eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
-import {expectValue, withTemporaryDirectory, workflowInput} from './helpers.js';
+import {
+	expectValue,
+	parseJsonLines,
+	withTemporaryDirectory,
+	workflowInput,
+} from './helpers.js';
 
 void test('reset-status script resets all workflows marked as run back to false', async () => {
 	await withTemporaryDirectory(async directory => {
@@ -55,7 +60,16 @@ void test('reset-status script resets all workflows marked as run back to false'
 			path.join(logDirectory, LOG_FILE_NAMES.info),
 			'utf8',
 		);
-		assert.match(infoText, /reset_status\.start/v);
-		assert.match(infoText, /reset_status\.complete - updatedCount=1/v);
+		const infoEntries = parseJsonLines(infoText);
+		assert.ok(
+			infoEntries.some(entry => entry['message'] === 'reset_status.start'),
+		);
+		assert.ok(
+			infoEntries.some(
+				entry =>
+					entry['message'] === 'reset_status.complete' &&
+					entry['updatedCount'] === 1,
+			),
+		);
 	});
 });

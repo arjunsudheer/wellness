@@ -46,6 +46,17 @@ export function workflowInput(
 }
 
 /**
+Parses newline-delimited JSON log entries emitted by `tslog`.
+*/
+export function parseJsonLines(text: string): Array<Record<string, unknown>> {
+	return text
+		.trim()
+		.split('\n')
+		.filter(line => line.length > 0)
+		.map(line => JSON.parse(line) as Record<string, unknown>);
+}
+
+/**
 Builds a minimal valid persisted workflow for execution and display tests.
 */
 export function workflow(overrides: Partial<Workflow> = {}): Workflow {

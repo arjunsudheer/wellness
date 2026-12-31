@@ -1,7 +1,5 @@
 import {
-	createNoopLogger,
 	WORKFLOW_RUNNING_STORE_ERROR,
-	type TimeboxLogger,
 	type WorkflowRunner,
 	type WorkflowStore,
 } from '../core/index.js';
@@ -19,7 +17,6 @@ export type CommandContext = {
 	respond: (text: string, boldLineNumbers?: ReadonlySet<number>) => void;
 	startCreate: () => void;
 	exit: () => void;
-	logger?: TimeboxLogger;
 };
 
 /**
@@ -52,11 +49,7 @@ export async function handleSlashCommand(
 	context: CommandContext,
 ): Promise<void> {
 	const {store, runner, respond, startCreate, exit} = context;
-	const logger = context.logger ?? createNoopLogger();
 	if (!command.startsWith('/')) {
-		logger.error('frontend', 'command.missing_slash', {
-			inputChars: command.length,
-		});
 		respond('Commands must start with /. Type /help for available commands.');
 		return;
 	}
@@ -64,10 +57,6 @@ export async function handleSlashCommand(
 	const [name = '', ...arguments_] = command.slice(1).split(/\s+/v);
 	const commandName = name.toLowerCase();
 	const rawName = arguments_.join(' ').trim();
-	logger.info('frontend', 'command.dispatch', {
-		command: commandName,
-		hasArgs: rawName !== '',
-	});
 
 	switch (commandName) {
 		case 'help': {
@@ -79,10 +68,6 @@ export async function handleSlashCommand(
 		case 'show': {
 			const found = await store.show(rawName === '' ? undefined : rawName);
 			if (!found.ok) {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: found.message,
-				});
 				respond(found.message);
 				break;
 			}
@@ -105,10 +90,6 @@ export async function handleSlashCommand(
 
 		case 'create': {
 			if (runner.getStatus().running) {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: WORKFLOW_RUNNING_STORE_ERROR,
-				});
 				respond(WORKFLOW_RUNNING_STORE_ERROR);
 				break;
 			}
@@ -120,22 +101,11 @@ export async function handleSlashCommand(
 
 		case 'delete': {
 			if (rawName === '') {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: 'Missing workflow name.',
-				});
 				respond('Usage: /delete <workflow-name>');
 				break;
 			}
 
 			const deleted = await store.delete(rawName);
-			if (!deleted.ok) {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: deleted.message,
-				});
-			}
-
 			respond(
 				deleted.ok ? `Deleted workflow ${deleted.value}.` : deleted.message,
 			);
@@ -144,22 +114,11 @@ export async function handleSlashCommand(
 
 		case 'run': {
 			if (rawName === '') {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: 'Missing workflow name.',
-				});
 				respond('Usage: /run <workflow-name>');
 				break;
 			}
 
 			const started = await runner.run(rawName);
-			if (!started.ok) {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: started.message,
-				});
-			}
-
 			respond(
 				started.ok
 					? `Starting ${started.value.name}. Marked complete for today.`
@@ -171,22 +130,11 @@ export async function handleSlashCommand(
 		case 'alerts': {
 			const mode = arguments_[0]?.toLowerCase();
 			if (mode !== 'on' && mode !== 'off') {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: `Invalid mode '${mode ?? ''}'.`,
-				});
 				respond('Usage: /alerts <on|off>');
 				break;
 			}
 
 			const updated = runner.setAlerts(mode === 'on');
-			if (!updated.ok) {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: updated.message,
-				});
-			}
-
 			respond(updated.ok ? `Timer reminders turned ${mode}.` : updated.message);
 			break;
 		}
@@ -194,10 +142,6 @@ export async function handleSlashCommand(
 		case 'stop': {
 			const stopped = runner.stop();
 			if (!stopped.ok) {
-				logger.error('frontend', 'command.failed', {
-					command: commandName,
-					error: stopped.message,
-				});
 				respond(stopped.message);
 			}
 
@@ -205,14 +149,12 @@ export async function handleSlashCommand(
 		}
 
 		case 'quit': {
-			logger.info('frontend', 'app.exit', {reason: 'quit_command'});
 			runner.quit();
 			exit();
 			break;
 		}
 
 		default: {
-			logger.error('frontend', 'command.unknown', {command: commandName});
 			respond(`Unknown command: /${name}. Type /help for available commands.`);
 		}
 	}

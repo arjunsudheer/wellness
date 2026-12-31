@@ -2,7 +2,7 @@ import {execFile, spawn} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import {createNoopLogger, type TimeboxLogger} from './logger.js';
+import {Logger, type ILogObj} from 'tslog';
 import type {
 	Result,
 	Workflow,
@@ -22,7 +22,7 @@ export type RunnerStatus = {
 export type WorkflowRunnerOptions = {
 	onEvent?: (message: string) => void;
 	onQuit?: () => void;
-	logger?: TimeboxLogger;
+	logger?: Logger<ILogObj>;
 	tickMilliseconds?: number;
 	now?: () => number;
 	platform?: NodeJS.Platform;
@@ -259,7 +259,7 @@ and handles clean shutdown for `quit`.
 */
 export class WorkflowRunner {
 	private readonly store: WorkflowStore;
-	private readonly logger: TimeboxLogger;
+	private readonly logger: Logger<ILogObj>;
 	private onEvent?: ((message: string) => void) | undefined;
 	private onQuit?: (() => void) | undefined;
 	private readonly tickMilliseconds: number;
@@ -296,7 +296,9 @@ export class WorkflowRunner {
 	 */
 	constructor(store: WorkflowStore, options: WorkflowRunnerOptions = {}) {
 		this.store = store;
-		this.logger = options.logger ?? createNoopLogger();
+		this.logger =
+			options.logger ??
+			new Logger<ILogObj>({type: 'hidden', stack: {capture: 'off'}});
 		this.onEvent = options.onEvent;
 		this.onQuit = options.onQuit;
 		this.tickMilliseconds = options.tickMilliseconds ?? 1000;
@@ -318,7 +320,7 @@ export class WorkflowRunner {
 					this.spawnDetached,
 				).then(result => {
 					if (!result.ok) {
-						this.logger.error('backend', 'runner.speak.failed', {
+						this.logger.error('runner.speak.failed', {
 							error: result.message,
 						});
 					}
@@ -350,7 +352,7 @@ export class WorkflowRunner {
 			}
 
 			if (!result.ok) {
-				this.logger.error('backend', 'runner.action.failed', {
+				this.logger.error('runner.action.failed', {
 					workflow: workflow.name,
 					type: action.type,
 					error: result.message,
@@ -360,7 +362,7 @@ export class WorkflowRunner {
 				return;
 			}
 
-			this.logger.info('backend', 'runner.action', {
+			this.logger.info('runner.action', {
 				workflow: workflow.name,
 				type: action.type,
 				target:
@@ -383,7 +385,7 @@ export class WorkflowRunner {
 		this.interval = setInterval(() => {
 			this.tick(workflow.name);
 		}, this.tickMilliseconds);
-		this.logger.info('backend', 'runner.timer_started', {
+		this.logger.info('runner.timer_started', {
 			workflow: workflow.name,
 			durationMinutes: workflow.duration_minutes,
 		});
@@ -431,7 +433,7 @@ export class WorkflowRunner {
 		if (remainingSeconds <= 0) {
 			const shouldSpeak = this.alertsEnabled;
 			this.resetState();
-			this.logger.info('backend', 'runner.finished', {
+			this.logger.info('runner.finished', {
 				workflow: workflowName,
 				alertsEnabled: shouldSpeak,
 			});
@@ -458,7 +460,7 @@ export class WorkflowRunner {
 
 				const minutes = threshold / 60;
 				const message = `${minutes} minute${minutes === 1 ? '' : 's'} left for ${workflowName}.`;
-				this.logger.info('backend', 'runner.threshold', {
+				this.logger.info('runner.threshold', {
 					workflow: workflowName,
 					remainingMinutes: minutes,
 					alertsEnabled: this.alertsEnabled,
@@ -531,7 +533,7 @@ export class WorkflowRunner {
 	async run(name: string): Promise<Result<Workflow>> {
 		if (this.state !== 'idle') {
 			const message = 'A workflow is already running.';
-			this.logger.error('backend', 'runner.start.failed', {
+			this.logger.error('runner.start.failed', {
 				name,
 				error: message,
 			});
@@ -541,7 +543,7 @@ export class WorkflowRunner {
 		// Single call normalizes, validates existence, marks is_run: true, and returns the workflow while still idle.
 		const started = await this.store.setRunStatus(true, name);
 		if (!started.ok) {
-			this.logger.error('backend', 'runner.start.failed', {
+			this.logger.error('runner.start.failed', {
 				name,
 				error: started.message,
 			});
@@ -557,7 +559,7 @@ export class WorkflowRunner {
 		this.crossedThresholds.clear();
 		this.stopRequested = false;
 
-		this.logger.info('backend', 'runner.start', {
+		this.logger.info('runner.start', {
 			workflow: workflow.name,
 			durationMinutes: workflow.duration_minutes,
 			actionsCount:
@@ -574,7 +576,7 @@ export class WorkflowRunner {
 	 */
 	setAlerts(isEnabled: boolean): Result<RunnerStatus> {
 		this.alertsEnabled = isEnabled;
-		this.logger.info('backend', 'runner.set_alerts', {enabled: isEnabled});
+		this.logger.info('runner.set_alerts', {enabled: isEnabled});
 		return {ok: true, value: this.getStatus()};
 	}
 
@@ -585,14 +587,14 @@ export class WorkflowRunner {
 	stop(): Result<RunnerStatus> {
 		if (this.state === 'idle') {
 			const message = 'No workflow is running.';
-			this.logger.error('backend', 'runner.stop.failed', {error: message});
+			this.logger.error('runner.stop.failed', {error: message});
 			return {ok: false, message};
 		}
 
 		const workflowName = this.activeWorkflow;
 		this.stopRequested = true;
 		this.resetState();
-		this.logger.info('backend', 'runner.stop', {workflow: workflowName});
+		this.logger.info('runner.stop', {workflow: workflowName});
 		this.onEvent?.(`Stopped ${workflowName}. Marked complete for today.`);
 		return {ok: true, value: this.getStatus()};
 	}
@@ -608,7 +610,7 @@ export class WorkflowRunner {
 			this.resetState();
 		}
 
-		this.logger.info('backend', 'runner.quit', {wasRunning});
+		this.logger.info('runner.quit', {wasRunning});
 		this.onQuit?.();
 		return {ok: true, value: undefined};
 	}

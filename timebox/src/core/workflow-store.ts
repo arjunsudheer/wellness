@@ -11,8 +11,8 @@ import {
 import {homedir} from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import {Logger, type ILogObj} from 'tslog';
 import {z} from 'zod';
-import {createNoopLogger, type TimeboxLogger} from './logger.js';
 
 export type Result<T> = {ok: true; value: T} | {ok: false; message: string};
 
@@ -248,7 +248,7 @@ All commands are blocked while a workflow is currently running.
 export class WorkflowStore {
 	private readonly directory: string;
 	private isWorkflowRunning: () => boolean;
-	private readonly logger: TimeboxLogger;
+	private readonly logger: Logger<ILogObj>;
 
 	/**
 	 Creates a workflow store backed by the given directory.
@@ -259,7 +259,10 @@ export class WorkflowStore {
 	constructor(
 		directory: string,
 		isWorkflowRunning: () => boolean = () => false,
-		logger: TimeboxLogger = createNoopLogger(),
+		logger: Logger<ILogObj> = new Logger<ILogObj>({
+			type: 'hidden',
+			stack: {capture: 'off'},
+		}),
 	) {
 		this.directory = directory;
 		this.isWorkflowRunning = isWorkflowRunning;
@@ -330,7 +333,7 @@ export class WorkflowStore {
 	 */
 	async create(value: unknown): Promise<Result<Workflow>> {
 		if (this.isWorkflowRunning()) {
-			this.logger.error('backend', 'store.create.failed', {
+			this.logger.error('store.create.failed', {
 				error: WORKFLOW_RUNNING_STORE_ERROR,
 			});
 			return {ok: false, message: WORKFLOW_RUNNING_STORE_ERROR};
@@ -339,13 +342,13 @@ export class WorkflowStore {
 		const parsed = workflowInputSchema.safeParse(value);
 		if (!parsed.success) {
 			const message = formatZodIssue(parsed.error, 'workflow input');
-			this.logger.error('backend', 'store.create.failed', {error: message});
+			this.logger.error('store.create.failed', {error: message});
 			return {ok: false, message};
 		}
 
 		const normalized = this.normalizeName(parsed.data.name);
 		if (!normalized.ok) {
-			this.logger.error('backend', 'store.create.failed', {
+			this.logger.error('store.create.failed', {
 				error: normalized.message,
 			});
 			return normalized;
@@ -369,7 +372,7 @@ export class WorkflowStore {
 			await writeFile(filePath, `${JSON.stringify(workflow, null, 2)}\n`, {
 				flag: 'wx',
 			});
-			this.logger.info('backend', 'store.create', {
+			this.logger.info('store.create', {
 				name: workflow.name,
 				durationMinutes: workflow.duration_minutes,
 				appsCount: workflow.apps.length,
@@ -381,7 +384,7 @@ export class WorkflowStore {
 			const message = hasErrorCode(error, 'EEXIST')
 				? `Workflow '${workflow.name}' already exists.`
 				: toErrorMessage(error);
-			this.logger.error('backend', 'store.create.failed', {
+			this.logger.error('store.create.failed', {
 				name: workflow.name,
 				error: message,
 			});
@@ -396,7 +399,7 @@ export class WorkflowStore {
 	 */
 	async show(name?: string): Promise<Result<Workflow[]>> {
 		if (this.isWorkflowRunning()) {
-			this.logger.error('backend', 'store.show.failed', {
+			this.logger.error('store.show.failed', {
 				name: name ?? 'all',
 				error: WORKFLOW_RUNNING_STORE_ERROR,
 			});
@@ -407,7 +410,7 @@ export class WorkflowStore {
 		if (trimmed !== undefined && trimmed !== '') {
 			const normalized = this.normalizeName(trimmed);
 			if (!normalized.ok) {
-				this.logger.error('backend', 'store.show.failed', {
+				this.logger.error('store.show.failed', {
 					name: trimmed,
 					error: normalized.message,
 				});
@@ -416,14 +419,14 @@ export class WorkflowStore {
 
 			const found = await this.readFile(normalized.value);
 			if (!found.ok) {
-				this.logger.error('backend', 'store.show.failed', {
+				this.logger.error('store.show.failed', {
 					name: normalized.value,
 					error: found.message,
 				});
 				return found;
 			}
 
-			this.logger.info('backend', 'store.show', {
+			this.logger.info('store.show', {
 				name: normalized.value,
 				count: 1,
 			});
@@ -435,12 +438,12 @@ export class WorkflowStore {
 			entries = await readdir(this.directory);
 		} catch (error) {
 			if (hasErrorCode(error, 'ENOENT')) {
-				this.logger.info('backend', 'store.show', {name: 'all', count: 0});
+				this.logger.info('store.show', {name: 'all', count: 0});
 				return {ok: true, value: []};
 			}
 
 			const message = toErrorMessage(error);
-			this.logger.error('backend', 'store.show.failed', {
+			this.logger.error('store.show.failed', {
 				name: 'all',
 				error: message,
 			});
@@ -457,7 +460,7 @@ export class WorkflowStore {
 			// eslint-disable-next-line no-await-in-loop -- Sequential read preserves deterministic first-error reporting.
 			const found = await this.readFile(workflowName);
 			if (!found.ok) {
-				this.logger.error('backend', 'store.show.failed', {
+				this.logger.error('store.show.failed', {
 					name: workflowName,
 					error: found.message,
 				});
@@ -467,7 +470,7 @@ export class WorkflowStore {
 			workflows.push(found.value);
 		}
 
-		this.logger.info('backend', 'store.show', {
+		this.logger.info('store.show', {
 			name: 'all',
 			count: workflows.length,
 		});
@@ -481,7 +484,7 @@ export class WorkflowStore {
 	 */
 	async delete(name: string): Promise<Result<string>> {
 		if (this.isWorkflowRunning()) {
-			this.logger.error('backend', 'store.delete.failed', {
+			this.logger.error('store.delete.failed', {
 				name,
 				error: WORKFLOW_RUNNING_STORE_ERROR,
 			});
@@ -490,7 +493,7 @@ export class WorkflowStore {
 
 		const normalized = this.normalizeName(name);
 		if (!normalized.ok) {
-			this.logger.error('backend', 'store.delete.failed', {
+			this.logger.error('store.delete.failed', {
 				name,
 				error: normalized.message,
 			});
@@ -500,14 +503,14 @@ export class WorkflowStore {
 		const filePath = path.join(this.directory, `${normalized.value}.json`);
 		try {
 			await unlink(filePath);
-			this.logger.info('backend', 'store.delete', {name: normalized.value});
+			this.logger.info('store.delete', {name: normalized.value});
 			return {ok: true, value: normalized.value};
 		} catch (error) {
 			const message =
 				hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'EISDIR')
 					? `Workflow '${normalized.value}' was not found.`
 					: toErrorMessage(error);
-			this.logger.error('backend', 'store.delete.failed', {
+			this.logger.error('store.delete.failed', {
 				name: normalized.value,
 				error: message,
 			});
@@ -528,7 +531,7 @@ export class WorkflowStore {
 		name?: string,
 	): Promise<Result<Workflow | number>> {
 		if (this.isWorkflowRunning()) {
-			this.logger.error('backend', 'store.set_run_status.failed', {
+			this.logger.error('store.set_run_status.failed', {
 				name: name ?? 'all',
 				isRun,
 				error: WORKFLOW_RUNNING_STORE_ERROR,
@@ -567,7 +570,7 @@ export class WorkflowStore {
 		if (name !== undefined) {
 			const normalized = this.normalizeName(name);
 			if (!normalized.ok) {
-				this.logger.error('backend', 'store.set_run_status.failed', {
+				this.logger.error('store.set_run_status.failed', {
 					name,
 					isRun,
 					error: normalized.message,
@@ -577,7 +580,7 @@ export class WorkflowStore {
 
 			const current = await this.readFile(normalized.value);
 			if (!current.ok) {
-				this.logger.error('backend', 'store.set_run_status.failed', {
+				this.logger.error('store.set_run_status.failed', {
 					name: normalized.value,
 					isRun,
 					error: current.message,
@@ -586,7 +589,7 @@ export class WorkflowStore {
 			}
 
 			if (current.value.is_run === isRun) {
-				this.logger.info('backend', 'store.set_run_status', {
+				this.logger.info('store.set_run_status', {
 					name: normalized.value,
 					isRun,
 					changed: false,
@@ -596,13 +599,13 @@ export class WorkflowStore {
 
 			const updated = await writeUpdated(current.value);
 			if (updated.ok) {
-				this.logger.info('backend', 'store.set_run_status', {
+				this.logger.info('store.set_run_status', {
 					name: normalized.value,
 					isRun,
 					changed: true,
 				});
 			} else {
-				this.logger.error('backend', 'store.set_run_status.failed', {
+				this.logger.error('store.set_run_status.failed', {
 					name: normalized.value,
 					isRun,
 					error: updated.message,
@@ -617,7 +620,7 @@ export class WorkflowStore {
 			entries = await readdir(this.directory);
 		} catch (error) {
 			if (hasErrorCode(error, 'ENOENT')) {
-				this.logger.info('backend', 'store.set_run_status', {
+				this.logger.info('store.set_run_status', {
 					name: 'all',
 					isRun,
 					updatedCount: 0,
@@ -626,7 +629,7 @@ export class WorkflowStore {
 			}
 
 			const message = toErrorMessage(error);
-			this.logger.error('backend', 'store.set_run_status.failed', {
+			this.logger.error('store.set_run_status.failed', {
 				name: 'all',
 				isRun,
 				error: message,
@@ -663,7 +666,7 @@ export class WorkflowStore {
 		}
 
 		if (firstError !== undefined) {
-			this.logger.error('backend', 'store.set_run_status.failed', {
+			this.logger.error('store.set_run_status.failed', {
 				name: 'all',
 				isRun,
 				updatedCount,
@@ -672,7 +675,7 @@ export class WorkflowStore {
 			return {ok: false, message: firstError};
 		}
 
-		this.logger.info('backend', 'store.set_run_status', {
+		this.logger.info('store.set_run_status', {
 			name: 'all',
 			isRun,
 			updatedCount,

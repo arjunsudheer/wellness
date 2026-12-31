@@ -118,10 +118,10 @@ Workflow actions launch detached via OS-native commands (`open` on macOS, `xdg-o
 
 ### Logging
 
-Timebox writes structured logs into two separate files under `~/.timebox/logs/` (or `$TIMEBOX_LOG_DIR` if set):
+Timebox writes structured backend JSON-lines logs via `tslog` into two separate files under `~/.timebox/logs/` (or `$TIMEBOX_LOG_DIR` if set):
 
-- `info.log` — informational lifecycle and operational events from `frontend` and `backend`
-- `error.log` — errors and failures from `frontend` and `backend`
+- `info.log` — informational lifecycle and operational events from the backend store, runner, and daily reset script
+- `error.log` — backend errors and failures
 
 ### Terminal UI behavior
 

@@ -3,16 +3,20 @@ import {readdir, readFile, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {createTestLogger} from 'tslog/testing';
 import {createTimeboxCore} from '../index.js';
 import {
 	createFileLogger,
 	defaultLogsDirectory,
-	formatLogLine,
 	LOG_FILE_NAMES,
-	truncateForLog,
 } from '../logger.js';
 // eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
-import {expectValue, withTemporaryDirectory, workflowInput} from './helpers.js';
+import {
+	expectValue,
+	parseJsonLines,
+	withTemporaryDirectory,
+	workflowInput,
+} from './helpers.js';
 
 void test('defaultLogsDirectory defaults to ~/.timebox/logs and respects TIMEBOX_LOG_DIR', () => {
 	assert.equal(
@@ -31,75 +35,59 @@ void test('defaultLogsDirectory defaults to ~/.timebox/logs and respects TIMEBOX
 	);
 });
 
-void test('formatLogLine and truncateForLog produce single-line structured entries', () => {
-	assert.equal(truncateForLog('line 1\n  line 2'), 'line 1 line 2');
-	assert.equal(truncateForLog('abcdef', 4), 'abcd...(truncated)');
-
-	const line = formatLogLine(
-		'info',
-		'backend',
-		'store.create',
-		{
-			name: 'deep-work',
-			durationMinutes: 25,
-			note: 'hello world',
-			skip: undefined,
-		},
-		'2026-12-27T00:00:00.000Z',
-	);
-	assert.equal(
-		line,
-		'2026-12-27T00:00:00.000Z INFO  [backend] store.create - name=deep-work durationMinutes=25 note="hello world"',
-	);
-});
-
-void test('createFileLogger separates info and error logs into 2 files', async () => {
+void test('createFileLogger separates INFO and ERROR logs into 2 JSONL files', async () => {
 	await withTemporaryDirectory(async directory => {
 		const logger = createFileLogger(directory);
-		logger.info('frontend', 'app.start', {rows: 24});
-		logger.error('backend', 'store.create.failed', {error: 'Duplicate name'});
+		logger.info('store.create', {name: 'deep-work'});
+		logger.error('store.create.failed', {error: 'Duplicate name'});
+		await logger.flush();
 
 		const entries = await readdir(directory);
-		const files = entries.toSorted();
-		assert.deepEqual(files, [LOG_FILE_NAMES.error, LOG_FILE_NAMES.info]);
+		assert.deepEqual(entries.toSorted(), [
+			LOG_FILE_NAMES.error,
+			LOG_FILE_NAMES.info,
+		]);
 
-		const infoText = await readFile(
-			path.join(directory, LOG_FILE_NAMES.info),
-			'utf8',
+		const infoEntries = parseJsonLines(
+			await readFile(path.join(directory, LOG_FILE_NAMES.info), 'utf8'),
 		);
-		const errorText = await readFile(
-			path.join(directory, LOG_FILE_NAMES.error),
-			'utf8',
+		const errorEntries = parseJsonLines(
+			await readFile(path.join(directory, LOG_FILE_NAMES.error), 'utf8'),
 		);
 
-		assert.match(infoText, /INFO\s+\[frontend\] app\.start - rows=24/v);
-		assert.doesNotMatch(infoText, /store\.create\.failed/v);
+		assert.equal(infoEntries.length, 1);
+		assert.equal(infoEntries[0]?.['level'], 'INFO');
+		assert.equal(infoEntries[0]?.['message'], 'store.create');
+		assert.equal(infoEntries[0]?.['name'], 'deep-work');
+		assert.equal(typeof infoEntries[0]?.['time'], 'string');
 
-		assert.match(
-			errorText,
-			/ERROR \[backend\] store\.create\.failed - error="Duplicate name"/v,
-		);
-		assert.doesNotMatch(errorText, /app\.start/v);
+		assert.equal(errorEntries.length, 1);
+		assert.equal(errorEntries[0]?.['level'], 'ERROR');
+		assert.equal(errorEntries[0]?.['message'], 'store.create.failed');
+		assert.equal(errorEntries[0]?.['error'], 'Duplicate name');
+		assert.equal(typeof errorEntries[0]?.['time'], 'string');
 	});
 });
 
-void test('createFileLogger swallows filesystem errors when target path is not a directory', async () => {
+void test('createFileLogger contains filesystem errors without corrupting target path', async () => {
 	await withTemporaryDirectory(async directory => {
 		const blockingFile = path.join(directory, 'not-a-dir');
 		await writeFile(blockingFile, 'x', 'utf8');
 		const logger = createFileLogger(blockingFile);
-		logger.info('backend', 'noop');
-		logger.error('backend', 'noop');
+		logger.info('noop');
+		logger.error('noop');
+		await logger.flush();
 		assert.equal(await readFile(blockingFile, 'utf8'), 'x');
 	});
 });
 
-void test('createTimeboxCore logs store and runner info and error events', async () => {
+void test('createTimeboxCore logs store and runner INFO and ERROR events via tslog', async () => {
 	await withTemporaryDirectory(async directory => {
-		const logDirectory = path.join(directory, 'logs');
-		const dataDirectory = path.join(directory, 'workflows');
-		const logger = createFileLogger(logDirectory);
-		const {store, runner} = createTimeboxCore(dataDirectory, {
+		const {logger, lines} = createTestLogger({
+			minLevel: 'INFO',
+			stack: {capture: 'off'},
+		});
+		const {store, runner} = createTimeboxCore(directory, {
 			logger,
 			executeAction: async () => ({ok: true, value: undefined}),
 			speak() {
@@ -117,22 +105,49 @@ void test('createTimeboxCore logs store and runner info and error events', async
 		assert.equal(stopAgain.ok, false);
 		runner.quit();
 
-		const infoText = await readFile(
-			path.join(logDirectory, LOG_FILE_NAMES.info),
-			'utf8',
+		const records = lines.map(
+			line => JSON.parse(line) as Record<string, unknown>,
 		);
-		const errorText = await readFile(
-			path.join(logDirectory, LOG_FILE_NAMES.error),
-			'utf8',
+		const infoRecords = records.filter(entry => entry['level'] === 'INFO');
+		const errorRecords = records.filter(entry => entry['level'] === 'ERROR');
+
+		assert.ok(
+			infoRecords.some(
+				entry =>
+					entry['message'] === 'store.create' && entry['name'] === 'focus',
+			),
+		);
+		assert.ok(
+			infoRecords.some(
+				entry =>
+					entry['message'] === 'runner.start' && entry['workflow'] === 'focus',
+			),
+		);
+		assert.ok(
+			infoRecords.some(
+				entry =>
+					entry['message'] === 'runner.set_alerts' &&
+					entry['enabled'] === false,
+			),
+		);
+		assert.ok(
+			infoRecords.some(
+				entry =>
+					entry['message'] === 'runner.stop' && entry['workflow'] === 'focus',
+			),
+		);
+		assert.ok(
+			infoRecords.some(
+				entry =>
+					entry['message'] === 'runner.quit' && entry['wasRunning'] === false,
+			),
 		);
 
-		assert.match(infoText, /\[backend\] store\.create - name=focus/v);
-		assert.match(infoText, /\[backend\] runner\.start - workflow=focus/v);
-		assert.match(infoText, /\[backend\] runner\.set_alerts - enabled=false/v);
-		assert.match(infoText, /\[backend\] runner\.stop - workflow=focus/v);
-		assert.match(infoText, /\[backend\] runner\.quit - wasRunning=false/v);
-
-		assert.match(errorText, /\[backend\] store\.create\.failed/v);
-		assert.match(errorText, /\[backend\] runner\.stop\.failed/v);
+		assert.ok(
+			errorRecords.some(entry => entry['message'] === 'store.create.failed'),
+		);
+		assert.ok(
+			errorRecords.some(entry => entry['message'] === 'runner.stop.failed'),
+		);
 	});
 });

@@ -6,7 +6,6 @@ import {
 	createTimeboxCore,
 	defaultWorkflowsDirectory,
 	type RunnerStatus,
-	type TimeboxLogger,
 } from '../core/index.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
 import {
@@ -27,15 +26,11 @@ const INITIAL_STATUS: RunnerStatus = {
 	running: false,
 };
 
-export type AppProps = {
-	logger?: TimeboxLogger;
-};
-
 /**
  Renders the full-screen Timebox interface and routes slash commands to `core/`.
  Polls `core/` for timer updates only while a workflow is running.
  */
-export default function App({logger: injectedLogger}: AppProps = {}) {
+export default function App() {
 	const {exit} = useApp();
 	const size = useWindowSize();
 	const [input, setInput] = useState('');
@@ -49,10 +44,7 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		// Assigned after message helpers are initialized.
 	});
 
-	const logger = useMemo(
-		() => injectedLogger ?? createFileLogger(),
-		[injectedLogger],
-	);
+	const logger = useMemo(() => createFileLogger(), []);
 	const {store, runner} = useMemo(
 		() => createTimeboxCore(defaultWorkflowsDirectory(), {logger}),
 		[logger],
@@ -61,19 +53,14 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	// Track mount lifetime and wire clean teardown on unmount / quit.
 	useEffect(() => {
 		mountedRef.current = true;
-		logger.info('frontend', 'app.start', {
-			columns: process.stdout.columns,
-			rows: process.stdout.rows,
-		});
 		runner.bindEventHandler(message => {
 			onEventRef.current(message);
 		});
 		return () => {
 			mountedRef.current = false;
-			logger.info('frontend', 'app.exit', {reason: 'unmount'});
 			runner.quit();
 		};
-	}, [logger, runner]);
+	}, [runner]);
 
 	// Enable xterm alternate scroll mode so mouse-wheel events arrive as Up/Down arrows in the alternate screen.
 	useEffect(() => {
@@ -183,10 +170,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	useEffect(() => {
 		onEventRef.current = message => {
 			const wasEnded = !runner.getStatus().running;
-			logger.info('frontend', 'runner.event', {
-				message,
-				running: !wasEnded,
-			});
 			syncStatus();
 			if (wasEnded) {
 				void appendStatusMessage(message);
@@ -194,7 +177,7 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 				respond(message);
 			}
 		};
-	}, [logger, runner, syncStatus, appendStatusMessage, respond]);
+	}, [runner, syncStatus, appendStatusMessage, respond]);
 
 	// Populate the initial status message once on mount.
 	useEffect(() => {
@@ -206,9 +189,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	const finishCreate = async (session: CreateSession) => {
 		const inputResult = createSessionToInput(session);
 		if (!inputResult.ok) {
-			logger.error('frontend', 'create_wizard.failed', {
-				error: inputResult.message,
-			});
 			respond(inputResult.message);
 			if (mountedRef.current) {
 				setActiveCreateSession(undefined);
@@ -218,17 +198,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		}
 
 		const result = await store.create(inputResult.value);
-		if (result.ok) {
-			logger.info('frontend', 'create_wizard.complete', {
-				name: result.value.name,
-			});
-		} else {
-			logger.error('frontend', 'create_wizard.failed', {
-				name: inputResult.value.name,
-				error: result.message,
-			});
-		}
-
 		respond(
 			result.ok ? `Workflow created: ${result.value.name}` : result.message,
 		);
@@ -245,10 +214,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		const step = CREATE_PROMPTS[activeCreateSession.index];
 		const updated = applyCreatePromptAnswer(activeCreateSession, answer);
 		if (!updated.ok) {
-			logger.error('frontend', 'create_wizard.invalid', {
-				step: step?.label ?? 'answer',
-				error: updated.message,
-			});
 			respond(
 				`Invalid ${step?.label ?? 'answer'}: ${updated.message} Try again.`,
 			);
@@ -265,10 +230,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 				existing.ok &&
 				existing.value.some(workflow => workflow.name === updated.value.name)
 			) {
-				logger.error('frontend', 'create_wizard.invalid', {
-					step: 'workflow name',
-					error: `Workflow '${updated.value.name}' already exists.`,
-				});
 				respond(
 					`Invalid workflow name: Workflow '${updated.value.name}' already exists. Try again.`,
 				);
@@ -285,9 +246,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 			...updated.value,
 			index: activeCreateSession.index + 1,
 		};
-		logger.info('frontend', 'create_wizard.step', {
-			step: CREATE_PROMPTS[next.index]?.label ?? String(next.index),
-		});
 		if (mountedRef.current) {
 			setActiveCreateSession(next);
 		}
@@ -300,7 +258,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		if (activeCreateSession) {
 			addMessage('you', command === '' ? '(empty)' : command);
 			if (command === '/cancel') {
-				logger.info('frontend', 'create_wizard.cancel');
 				setActiveCreateSession(undefined);
 				respond('Workflow creation cancelled.');
 			} else {
@@ -319,10 +276,8 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		await handleSlashCommand(command, {
 			store,
 			runner,
-			logger,
 			respond,
 			startCreate() {
-				logger.info('frontend', 'create_wizard.start');
 				setActiveCreateSession(createInitialCreateSession());
 			},
 			exit,
@@ -335,7 +290,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 			return;
 		}
 
-		logger.info('frontend', 'app.exit', {reason: 'ctrl_c'});
 		runner.quit();
 		exit();
 	});
