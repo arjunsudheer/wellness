@@ -1,12 +1,25 @@
 import process from 'node:process';
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type SetStateAction,
+} from 'react';
 import {Box, useApp, useInput, useWindowSize} from 'ink';
 import {
 	createFileLogger,
 	createTimeboxCore,
 	defaultWorkflowsDirectory,
+	WORKFLOW_RUNNING_STORE_ERROR,
 	type RunnerStatus,
 } from '../core/index.js';
+import {
+	completeCommand,
+	completeWorkflow,
+	parseCompletionTarget,
+} from './autocomplete.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
 import {
 	applyCreatePromptAnswer,
@@ -17,7 +30,11 @@ import {
 } from './create-prompts.js';
 import {InputBox} from './input-box.js';
 import {MessageBox, type Message} from './message-box.js';
-import {remainingWholeMinutes, StatusBar} from './status-bar.js';
+import {
+	remainingWholeMinutes,
+	STATUS_NOTICE_DURATION_MS,
+	StatusBar,
+} from './status-bar.js';
 
 const INITIAL_STATUS: RunnerStatus = {
 	workflow: '',
@@ -38,8 +55,14 @@ export default function App() {
 	const [activeCreateSession, setActiveCreateSession] =
 		useState<CreateSession>();
 	const [status, setStatus] = useState<RunnerStatus>(INITIAL_STATUS);
+	const [statusNotice, setStatusNotice] = useState<string>();
 	const nextIdRef = useRef(1);
 	const mountedRef = useRef(true);
+	const latestInputRef = useRef('');
+	const tabRequestIdRef = useRef(0);
+	const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+		undefined,
+	);
 	const onEventRef = useRef<(message: string) => void>(() => {
 		// Assigned after message helpers are initialized.
 	});
@@ -58,6 +81,11 @@ export default function App() {
 		});
 		return () => {
 			mountedRef.current = false;
+			if (noticeTimerRef.current !== undefined) {
+				clearTimeout(noticeTimerRef.current);
+				noticeTimerRef.current = undefined;
+			}
+
 			runner.quit();
 		};
 	}, [runner]);
@@ -253,7 +281,119 @@ export default function App() {
 		respond(`${CREATE_PROMPTS[next.index]?.prompt} (or /cancel):`);
 	};
 
+	const clearStatusNotice = useCallback(() => {
+		if (noticeTimerRef.current !== undefined) {
+			clearTimeout(noticeTimerRef.current);
+			noticeTimerRef.current = undefined;
+		}
+
+		setStatusNotice(undefined);
+	}, []);
+
+	const showStatusNotice = useCallback((message: string) => {
+		if (!mountedRef.current) {
+			return;
+		}
+
+		if (noticeTimerRef.current !== undefined) {
+			clearTimeout(noticeTimerRef.current);
+		}
+
+		setStatusNotice(message);
+		noticeTimerRef.current = setTimeout(() => {
+			noticeTimerRef.current = undefined;
+			if (mountedRef.current) {
+				setStatusNotice(undefined);
+			}
+		}, STATUS_NOTICE_DURATION_MS);
+	}, []);
+
+	const handleInputChange = useCallback((update: SetStateAction<string>) => {
+		tabRequestIdRef.current += 1;
+		if (typeof update === 'function') {
+			setInput(previous => {
+				const next = update(previous);
+				latestInputRef.current = next;
+				return next;
+			});
+			return;
+		}
+
+		latestInputRef.current = update;
+		setInput(update);
+	}, []);
+
+	const handleTab = useCallback(
+		(currentValue: string) => {
+			const requestId = tabRequestIdRef.current + 1;
+			tabRequestIdRef.current = requestId;
+			latestInputRef.current = currentValue;
+
+			const target = parseCompletionTarget(
+				currentValue,
+				activeCreateSession !== undefined,
+			);
+			if (target.kind === 'none') {
+				return;
+			}
+
+			if (target.kind === 'command') {
+				const resolution = completeCommand(
+					target.rawPrefix,
+					target.prefix,
+					activeCreateSession !== undefined,
+				);
+				if (resolution.kind === 'match') {
+					clearStatusNotice();
+					latestInputRef.current = resolution.value;
+					setInput(resolution.value);
+				} else if (resolution.kind === 'unknown') {
+					showStatusNotice(resolution.message);
+				}
+
+				return;
+			}
+
+			if (runner.getStatus().running) {
+				showStatusNotice(WORKFLOW_RUNNING_STORE_ERROR);
+				return;
+			}
+
+			void store.show().then(result => {
+				if (
+					!mountedRef.current ||
+					tabRequestIdRef.current !== requestId ||
+					latestInputRef.current !== currentValue
+				) {
+					return;
+				}
+
+				if (!result.ok) {
+					showStatusNotice(result.message);
+					return;
+				}
+
+				const resolution = completeWorkflow(
+					target.command,
+					target.rawPrefix,
+					target.prefix,
+					result.value.map(workflow => workflow.name),
+				);
+				if (resolution.kind === 'match') {
+					clearStatusNotice();
+					latestInputRef.current = resolution.value;
+					setInput(resolution.value);
+				} else if (resolution.kind === 'unknown') {
+					showStatusNotice(resolution.message);
+				}
+			});
+		},
+		[activeCreateSession, clearStatusNotice, runner, showStatusNotice, store],
+	);
+
 	const submit = async (raw: string) => {
+		tabRequestIdRef.current += 1;
+		latestInputRef.current = '';
 		const command = raw.trim();
 		if (activeCreateSession) {
 			addMessage('you', command === '' ? '(empty)' : command);
@@ -308,14 +448,15 @@ export default function App() {
 				viewportHeight={viewportHeight}
 				allowHomeEndScroll={input === ''}
 			/>
-			<StatusBar status={status} />
+			<StatusBar status={status} notice={statusNotice} />
 			<InputBox
 				value={input}
 				placeholder={placeholder}
-				onChange={setInput}
+				onChange={handleInputChange}
 				onSubmit={submitted => {
 					void submit(submitted);
 				}}
+				onTab={handleTab}
 			/>
 		</Box>
 	);

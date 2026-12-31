@@ -13,7 +13,7 @@
 		"node": ">=24.15.0"
 	},
 	"scripts": {
-		"build": "tsc",
+		"build": "tsc && node -e \"require('node:fs').chmodSync('dist/tui/cli.js',0o755)\"",
 		"dev": "tsc --watch",
 		"start": "node dist/tui/cli.js",
 		"lint": "xo",

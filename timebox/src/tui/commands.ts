@@ -11,6 +11,30 @@ import {
 	type FormattedMessage,
 } from './show-format.js';
 
+export const SLASH_COMMANDS = [
+	'alerts',
+	'create',
+	'delete',
+	'help',
+	'quit',
+	'run',
+	'show',
+	'stop',
+] as const;
+
+export const ARGUMENT_COMMANDS: ReadonlySet<string> = new Set([
+	'alerts',
+	'delete',
+	'run',
+	'show',
+]);
+
+export const WORKFLOW_NAME_COMMANDS: ReadonlySet<string> = new Set([
+	'delete',
+	'run',
+	'show',
+]);
+
 export type CommandContext = {
 	store: WorkflowStore;
 	runner: WorkflowRunner;

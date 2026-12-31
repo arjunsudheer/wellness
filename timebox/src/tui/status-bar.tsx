@@ -1,18 +1,32 @@
 import {Box, Text} from 'ink';
 import type {RunnerStatus} from '../core/index.js';
 
+export const STATUS_NOTICE_DURATION_MS = 5000;
+
 type StatusBarProps = {
 	status: RunnerStatus;
+	notice?: string | undefined;
 };
 
 /**
  Renders the single-row status bar spaced across the terminal width with `justifyContent="space-between"`.
- Shows the active workflow, remaining whole minutes, and alert toggle.
- @param props Current `RunnerStatus` snapshot.
+ Shows the active workflow, remaining whole minutes, and alert toggle, or replaces the full row with a centered transient notice when `notice` is provided.
+ @param props Current `RunnerStatus` snapshot and optional centered notice text.
  @param props.status Current workflow runner status snapshot.
+ @param props.notice Optional transient notice that replaces the full status bar row.
  @returns Ink status-bar row element.
  */
-export function StatusBar({status}: StatusBarProps) {
+export function StatusBar({status, notice}: StatusBarProps) {
+	if (notice !== undefined && notice !== '') {
+		return (
+			<Box paddingX={1} justifyContent="center" height={1} overflow="hidden">
+				<Text color="yellow" wrap="truncate-end">
+					{notice}
+				</Text>
+			</Box>
+		);
+	}
+
 	const workflowStatus = status.workflow === '' ? 'idle' : status.workflow;
 
 	return (
