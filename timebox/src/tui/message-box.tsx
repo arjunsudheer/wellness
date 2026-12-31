@@ -3,7 +3,7 @@ import {Box, Text, useInput} from 'ink';
 
 export type Message = {
 	id: number;
-	role: 'you' | 'timebox' | 'agent';
+	role: 'you' | 'timebox';
 	text: string;
 	boldLineNumbers?: ReadonlySet<number>;
 };
@@ -124,14 +124,7 @@ export function MessageBox({
 								key={line.key}
 								{...(line.role === 'you' ? {color: 'cyan'} : {})}
 							>
-								{line.first && (
-									<Text
-										bold
-										{...(line.role === 'agent' ? {color: 'magenta'} : {})}
-									>
-										{roleLabel(line.role)}
-									</Text>
-								)}
+								{line.first && <Text bold>{roleLabel(line.role)}</Text>}
 								{line.bold ? <Text bold>{line.text}</Text> : fallbackText}
 							</Text>
 						);
@@ -163,19 +156,11 @@ export function MessageBox({
 Returns the transcript speaker prefix for a message role.
 */
 function roleLabel(role: Message['role']): string {
-	if (role === 'you') {
-		return 'you › ';
-	}
-
-	if (role === 'agent') {
-		return 'agent › ';
-	}
-
-	return 'timebox › ';
+	return role === 'you' ? 'you › ' : 'timebox › ';
 }
 
 /**
- Wraps transcript messages and appends a blank line after each `timebox` or `agent` response.
+ Wraps transcript messages and appends a blank line after each `timebox` response.
  */
 export function buildTranscriptLines(
 	messages: Message[],
@@ -184,7 +169,7 @@ export function buildTranscriptLines(
 	const lines: TranscriptLine[] = [];
 	for (const message of messages) {
 		lines.push(...wrapMessage(message, width));
-		if (message.role === 'timebox' || message.role === 'agent') {
+		if (message.role === 'timebox') {
 			lines.push({
 				key: `gap-${message.id}`,
 				role: message.role,

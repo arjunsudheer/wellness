@@ -13,22 +13,19 @@
 		"node": ">=24.15.0"
 	},
 	"scripts": {
-		"build": "tsc",
+		"build": "tsc && node -e \"require('node:fs').chmodSync('dist/tui/cli.js',0o755)\"",
 		"dev": "tsc --watch",
 		"start": "node dist/tui/cli.js",
-		"eval": "npm run build && node dist/agent/eval/run-eval.js",
 		"lint": "xo",
-		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/agent/test/*.test.js dist-test/tui/test/*.test.js"
+		"test": "npm run build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/core/test/*.test.js dist-test/tui/test/*.test.js"
 	},
 	"files": [
 		"dist"
 	],
 	"dependencies": {
-		"@langchain/core": "^1.5.7",
-		"@langchain/openai": "^1.9.1",
 		"ink": "^8.0.0",
-		"langchain": "^1.6.14",
 		"react": "^19.3.1",
+		"tslog": "^5.5.1",
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
@@ -39,6 +36,7 @@
 		"eslint": "^10.17.0",
 		"eslint-config-xo-react": "^0.35.0",
 		"eslint-plugin-react-hooks": "^7.1.1",
+		"ink-testing-library": "^4.0.0",
 		"prettier": "^3.10.3",
 		"typescript": "^6.0.3",
 		"xo": "^5.0.1"

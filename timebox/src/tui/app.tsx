@@ -1,14 +1,25 @@
 import process from 'node:process';
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type SetStateAction,
+} from 'react';
 import {Box, useApp, useInput, useWindowSize} from 'ink';
-import {createTimeboxAgentSession} from '../agent/index.js';
 import {
 	createFileLogger,
 	createTimeboxCore,
 	defaultWorkflowsDirectory,
+	WORKFLOW_RUNNING_STORE_ERROR,
 	type RunnerStatus,
-	type TimeboxLogger,
 } from '../core/index.js';
+import {
+	completeCommand,
+	completeWorkflow,
+	parseCompletionTarget,
+} from './autocomplete.js';
 import {handleSlashCommand, loadStatusMessage} from './commands.js';
 import {
 	applyCreatePromptAnswer,
@@ -19,7 +30,11 @@ import {
 } from './create-prompts.js';
 import {InputBox} from './input-box.js';
 import {MessageBox, type Message} from './message-box.js';
-import {remainingWholeMinutes, StatusBar} from './status-bar.js';
+import {
+	remainingWholeMinutes,
+	STATUS_NOTICE_DURATION_MS,
+	StatusBar,
+} from './status-bar.js';
 
 const INITIAL_STATUS: RunnerStatus = {
 	workflow: '',
@@ -28,62 +43,52 @@ const INITIAL_STATUS: RunnerStatus = {
 	running: false,
 };
 
-export type AppProps = {
-	logger?: TimeboxLogger;
-};
-
 /**
- Renders the full-screen Timebox interface and routes input to `core/` (slash commands)
- or `agent/` (plaintext messages).
+ Renders the full-screen Timebox interface and routes slash commands to `core/`.
  Polls `core/` for timer updates only while a workflow is running.
  */
-export default function App({logger: injectedLogger}: AppProps = {}) {
+export default function App() {
 	const {exit} = useApp();
 	const size = useWindowSize();
 	const [input, setInput] = useState('');
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [activeCreateSession, setActiveCreateSession] =
 		useState<CreateSession>();
-	const [agentBusy, setAgentBusy] = useState(false);
 	const [status, setStatus] = useState<RunnerStatus>(INITIAL_STATUS);
+	const [statusNotice, setStatusNotice] = useState<string>();
 	const nextIdRef = useRef(1);
 	const mountedRef = useRef(true);
+	const latestInputRef = useRef('');
+	const tabRequestIdRef = useRef(0);
+	const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+		undefined,
+	);
 	const onEventRef = useRef<(message: string) => void>(() => {
 		// Assigned after message helpers are initialized.
 	});
 
-	const logger = useMemo(
-		() => injectedLogger ?? createFileLogger(),
-		[injectedLogger],
-	);
+	const logger = useMemo(() => createFileLogger(), []);
 	const {store, runner} = useMemo(
 		() => createTimeboxCore(defaultWorkflowsDirectory(), {logger}),
 		[logger],
-	);
-	const agent = useMemo(
-		() => createTimeboxAgentSession({store, runner, logger}),
-		[store, runner, logger],
 	);
 
 	// Track mount lifetime and wire clean teardown on unmount / quit.
 	useEffect(() => {
 		mountedRef.current = true;
-		logger.info('frontend', 'app.start', {
-			columns: process.stdout.columns,
-			rows: process.stdout.rows,
-		});
 		runner.bindEventHandler(message => {
 			onEventRef.current(message);
 		});
-		runner.bindQuitHandler(() => {
-			agent.dispose();
-		});
 		return () => {
 			mountedRef.current = false;
-			logger.info('frontend', 'app.exit', {reason: 'unmount'});
+			if (noticeTimerRef.current !== undefined) {
+				clearTimeout(noticeTimerRef.current);
+				noticeTimerRef.current = undefined;
+			}
+
 			runner.quit();
 		};
-	}, [logger, runner, agent]);
+	}, [runner]);
 
 	// Enable xterm alternate scroll mode so mouse-wheel events arrive as Up/Down arrows in the alternate screen.
 	useEffect(() => {
@@ -160,13 +165,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		[addMessage],
 	);
 
-	const respondAgent = useCallback(
-		(text: string) => {
-			addMessage('agent', text);
-		},
-		[addMessage],
-	);
-
 	const appendStatusMessage = useCallback(
 		async (prefix?: string) => {
 			const statusMessage = await loadStatusMessage(store);
@@ -200,10 +198,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	useEffect(() => {
 		onEventRef.current = message => {
 			const wasEnded = !runner.getStatus().running;
-			logger.info('frontend', 'runner.event', {
-				message,
-				running: !wasEnded,
-			});
 			syncStatus();
 			if (wasEnded) {
 				void appendStatusMessage(message);
@@ -211,21 +205,18 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 				respond(message);
 			}
 		};
-	}, [logger, runner, syncStatus, appendStatusMessage, respond]);
+	}, [runner, syncStatus, appendStatusMessage, respond]);
 
 	// Populate the initial status message once on mount.
 	useEffect(() => {
 		void appendStatusMessage(
-			'Welcome to Timebox! Type /help for commands, or send a message to the agent.',
+			'Welcome to Timebox! Type /help for available commands.',
 		);
 	}, [appendStatusMessage]);
 
 	const finishCreate = async (session: CreateSession) => {
 		const inputResult = createSessionToInput(session);
 		if (!inputResult.ok) {
-			logger.error('frontend', 'create_wizard.failed', {
-				error: inputResult.message,
-			});
 			respond(inputResult.message);
 			if (mountedRef.current) {
 				setActiveCreateSession(undefined);
@@ -235,17 +226,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		}
 
 		const result = await store.create(inputResult.value);
-		if (result.ok) {
-			logger.info('frontend', 'create_wizard.complete', {
-				name: result.value.name,
-			});
-		} else {
-			logger.error('frontend', 'create_wizard.failed', {
-				name: inputResult.value.name,
-				error: result.message,
-			});
-		}
-
 		respond(
 			result.ok ? `Workflow created: ${result.value.name}` : result.message,
 		);
@@ -262,10 +242,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		const step = CREATE_PROMPTS[activeCreateSession.index];
 		const updated = applyCreatePromptAnswer(activeCreateSession, answer);
 		if (!updated.ok) {
-			logger.error('frontend', 'create_wizard.invalid', {
-				step: step?.label ?? 'answer',
-				error: updated.message,
-			});
 			respond(
 				`Invalid ${step?.label ?? 'answer'}: ${updated.message} Try again.`,
 			);
@@ -282,10 +258,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 				existing.ok &&
 				existing.value.some(workflow => workflow.name === updated.value.name)
 			) {
-				logger.error('frontend', 'create_wizard.invalid', {
-					step: 'workflow name',
-					error: `Workflow '${updated.value.name}' already exists.`,
-				});
 				respond(
 					`Invalid workflow name: Workflow '${updated.value.name}' already exists. Try again.`,
 				);
@@ -302,9 +274,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 			...updated.value,
 			index: activeCreateSession.index + 1,
 		};
-		logger.info('frontend', 'create_wizard.step', {
-			step: CREATE_PROMPTS[next.index]?.label ?? String(next.index),
-		});
 		if (mountedRef.current) {
 			setActiveCreateSession(next);
 		}
@@ -312,12 +281,123 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		respond(`${CREATE_PROMPTS[next.index]?.prompt} (or /cancel):`);
 	};
 
+	const clearStatusNotice = useCallback(() => {
+		if (noticeTimerRef.current !== undefined) {
+			clearTimeout(noticeTimerRef.current);
+			noticeTimerRef.current = undefined;
+		}
+
+		setStatusNotice(undefined);
+	}, []);
+
+	const showStatusNotice = useCallback((message: string) => {
+		if (!mountedRef.current) {
+			return;
+		}
+
+		if (noticeTimerRef.current !== undefined) {
+			clearTimeout(noticeTimerRef.current);
+		}
+
+		setStatusNotice(message);
+		noticeTimerRef.current = setTimeout(() => {
+			noticeTimerRef.current = undefined;
+			if (mountedRef.current) {
+				setStatusNotice(undefined);
+			}
+		}, STATUS_NOTICE_DURATION_MS);
+	}, []);
+
+	const handleInputChange = useCallback((update: SetStateAction<string>) => {
+		tabRequestIdRef.current += 1;
+		if (typeof update === 'function') {
+			setInput(previous => {
+				const next = update(previous);
+				latestInputRef.current = next;
+				return next;
+			});
+			return;
+		}
+
+		latestInputRef.current = update;
+		setInput(update);
+	}, []);
+
+	const handleTab = useCallback(
+		(currentValue: string) => {
+			const requestId = tabRequestIdRef.current + 1;
+			tabRequestIdRef.current = requestId;
+			latestInputRef.current = currentValue;
+
+			const target = parseCompletionTarget(
+				currentValue,
+				activeCreateSession !== undefined,
+			);
+			if (target.kind === 'none') {
+				return;
+			}
+
+			if (target.kind === 'command') {
+				const resolution = completeCommand(
+					target.rawPrefix,
+					target.prefix,
+					activeCreateSession !== undefined,
+				);
+				if (resolution.kind === 'match') {
+					clearStatusNotice();
+					latestInputRef.current = resolution.value;
+					setInput(resolution.value);
+				} else if (resolution.kind === 'unknown') {
+					showStatusNotice(resolution.message);
+				}
+
+				return;
+			}
+
+			if (runner.getStatus().running) {
+				showStatusNotice(WORKFLOW_RUNNING_STORE_ERROR);
+				return;
+			}
+
+			void store.show().then(result => {
+				if (
+					!mountedRef.current ||
+					tabRequestIdRef.current !== requestId ||
+					latestInputRef.current !== currentValue
+				) {
+					return;
+				}
+
+				if (!result.ok) {
+					showStatusNotice(result.message);
+					return;
+				}
+
+				const resolution = completeWorkflow(
+					target.command,
+					target.rawPrefix,
+					target.prefix,
+					result.value.map(workflow => workflow.name),
+				);
+				if (resolution.kind === 'match') {
+					clearStatusNotice();
+					latestInputRef.current = resolution.value;
+					setInput(resolution.value);
+				} else if (resolution.kind === 'unknown') {
+					showStatusNotice(resolution.message);
+				}
+			});
+		},
+		[activeCreateSession, clearStatusNotice, runner, showStatusNotice, store],
+	);
+
 	const submit = async (raw: string) => {
+		tabRequestIdRef.current += 1;
+		latestInputRef.current = '';
 		const command = raw.trim();
 		if (activeCreateSession) {
 			addMessage('you', command === '' ? '(empty)' : command);
 			if (command === '/cancel') {
-				logger.info('frontend', 'create_wizard.cancel');
 				setActiveCreateSession(undefined);
 				respond('Workflow creation cancelled.');
 			} else {
@@ -333,44 +413,11 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 
 		addMessage('you', command);
 
-		if (!command.startsWith('/')) {
-			setAgentBusy(true);
-			const startedAt = Date.now();
-			logger.info('frontend', 'agent.submit', {promptChars: command.length});
-			try {
-				const result = await agent.promptAgent(command);
-				const durationMs = Date.now() - startedAt;
-				if (result.ok) {
-					logger.info('frontend', 'agent.reply', {
-						durationMs,
-						responseChars: result.value.length,
-					});
-				} else {
-					logger.error('frontend', 'agent.failed', {
-						durationMs,
-						error: result.message,
-					});
-				}
-
-				respondAgent(result.ok ? result.value : result.message);
-			} finally {
-				if (mountedRef.current) {
-					setAgentBusy(false);
-				}
-
-				syncStatus();
-			}
-
-			return;
-		}
-
 		await handleSlashCommand(command, {
 			store,
 			runner,
-			logger,
 			respond,
 			startCreate() {
-				logger.info('frontend', 'create_wizard.start');
 				setActiveCreateSession(createInitialCreateSession());
 			},
 			exit,
@@ -383,7 +430,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 			return;
 		}
 
-		logger.info('frontend', 'app.exit', {reason: 'ctrl_c'});
 		runner.quit();
 		exit();
 	});
@@ -392,9 +438,7 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	const viewportHeight = Math.max(3, size.rows - 5);
 	const placeholder = activeCreateSession
 		? `Answer: ${CREATE_PROMPTS[activeCreateSession.index]?.prompt} (or /cancel)`
-		: agentBusy
-			? 'Agent is thinking...'
-			: 'Message or /command';
+		: 'Type a /command';
 
 	return (
 		<Box flexDirection="column" width={size.columns} height={size.rows}>
@@ -404,14 +448,15 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 				viewportHeight={viewportHeight}
 				allowHomeEndScroll={input === ''}
 			/>
-			<StatusBar agentBusy={agentBusy} status={status} />
+			<StatusBar status={status} notice={statusNotice} />
 			<InputBox
 				value={input}
 				placeholder={placeholder}
-				onChange={setInput}
+				onChange={handleInputChange}
 				onSubmit={submitted => {
 					void submit(submitted);
 				}}
+				onTab={handleTab}
 			/>
 		</Box>
 	);

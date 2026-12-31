@@ -6,10 +6,11 @@ type InputBoxProps = {
 	placeholder: string;
 	onChange: Dispatch<SetStateAction<string>>;
 	onSubmit: (value: string) => void;
+	onTab?: (currentValue: string) => void;
 };
 
 /**
- Renders the 3-row rounded-border command input box and handles text entry, paste, deletion, and submit keys.
+ Renders the 3-row rounded-border command input box and handles text entry, paste, deletion, tab completion, and submit keys.
  Runs as a controlled component so `App` can inspect whether the draft is empty.
  */
 export function InputBox({
@@ -17,6 +18,7 @@ export function InputBox({
 	placeholder,
 	onChange,
 	onSubmit,
+	onTab,
 }: InputBoxProps) {
 	// Mirror the latest draft synchronously so rapid keystrokes followed by Enter in one frame never submit stale text.
 	const latestValueRef = useRef(value);
@@ -37,6 +39,14 @@ export function InputBox({
 			latestValueRef.current = '';
 			onChange('');
 			onSubmit(submitted);
+			return;
+		}
+
+		if (key.tab) {
+			if (key.eventType !== 'release' && !key.ctrl && !key.meta && !key.shift) {
+				onTab?.(latestValueRef.current);
+			}
+
 			return;
 		}
 

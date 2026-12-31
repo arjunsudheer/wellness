@@ -1,31 +1,16 @@
-import {createNoopLogger} from './logger.js';
+import {Logger, type ILogObj} from 'tslog';
 import {WorkflowRunner, type WorkflowRunnerOptions} from './workflow-runner.js';
 import {defaultWorkflowsDirectory, WorkflowStore} from './workflow-store.js';
 
 export {
 	createFileLogger,
-	createNoopLogger,
-	createTraceId,
 	defaultLogsDirectory,
-	formatLogLine,
 	LOG_FILE_NAMES,
-	truncateForLog,
-} from './logger.js';
-export type {
-	AgentTraceEvent,
-	LogFields,
-	LogLevel,
-	LogSource,
-	TimeboxLogger,
 } from './logger.js';
 
-export {
-	commandForAction,
-	isWslEnvironment,
-	speechCommandsForMessage,
-	WORKFLOW_STOPPED_MESSAGE,
-	WorkflowRunner,
-} from './workflow-runner.js';
+export {createWorkflowPlatform} from './platform.js';
+export type {WorkflowPlatform} from './platform.js';
+export {WorkflowRunner} from './workflow-runner.js';
 export type {RunnerStatus, WorkflowRunnerOptions} from './workflow-runner.js';
 export {
 	defaultWorkflowsDirectory,
@@ -53,7 +38,9 @@ export function createTimeboxCore(
 	directory: string = defaultWorkflowsDirectory(),
 	options: WorkflowRunnerOptions = {},
 ): {store: WorkflowStore; runner: WorkflowRunner} {
-	const logger = options.logger ?? createNoopLogger();
+	const logger =
+		options.logger ??
+		new Logger<ILogObj>({type: 'hidden', stack: {capture: 'off'}});
 	const store = new WorkflowStore(directory, undefined, logger);
 	const runner = new WorkflowRunner(store, {...options, logger});
 	store.bindRunningCheck(() => runner.getStatus().running);

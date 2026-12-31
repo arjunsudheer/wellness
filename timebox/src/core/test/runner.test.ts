@@ -1,58 +1,50 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type {WorkflowPlatform} from '../platform.js';
+import {WorkflowRunner} from '../workflow-runner.js';
 import {
-	commandForAction,
-	isWslEnvironment,
-	speechCommandsForMessage,
-	WorkflowRunner,
-} from '../workflow-runner.js';
-import {WorkflowStore, type WorkflowAction} from '../workflow-store.js';
+	WorkflowStore,
+	type Result,
+	type WorkflowAction,
+} from '../workflow-store.js';
 // eslint-disable-next-line node-test/no-import-test-files -- Shared test helper module.
 import {expectValue, withTemporaryDirectory, workflowInput} from './helpers.js';
 
-void test('commandForAction and speechCommandsForMessage map platform commands accurately', () => {
-	assert.deepEqual(
-		commandForAction({type: 'open_app', app: 'Notes'}, 'darwin', false),
-		['open', ['-a', 'Notes']],
-	);
-	assert.deepEqual(
-		commandForAction(
-			{type: 'open_url', url: 'https://example.com'},
-			'linux',
-			false,
-		),
-		['xdg-open', ['https://example.com']],
-	);
-	assert.deepEqual(
-		commandForAction({type: 'open_file', path: 'C:\\a.txt'}, 'win32', false),
-		['explorer.exe', ['C:\\a.txt']],
-	);
-	const wslCommand = commandForAction(
-		{type: 'open_app', app: 'notepad'},
-		'linux',
-		true,
-	);
-	assert.equal(wslCommand[0], 'powershell.exe');
-	assert.match(wslCommand[1].join(' '), /Start-Process/v);
+class FakePlatform implements WorkflowPlatform {
+	private readonly onAction: (action: WorkflowAction) => Promise<Result<void>>;
+	readonly executed: WorkflowAction[] = [];
+	readonly spoken: string[] = [];
 
-	assert.equal(
-		// eslint-disable-next-line @typescript-eslint/naming-convention -- Env var key.
-		isWslEnvironment({WSL_DISTRO_NAME: 'Ubuntu'}, '6.1.0-generic'),
-		true,
-	);
-	assert.equal(isWslEnvironment({}, '6.1.0-generic'), false);
+	constructor(
+		onAction: (action: WorkflowAction) => Promise<Result<void>> = async () => ({
+			ok: true,
+			value: undefined,
+		}),
+	) {
+		this.onAction = onAction;
+	}
 
-	assert.deepEqual(speechCommandsForMessage('Hi', 'darwin', false), [
-		['say', ['Hi']],
-	]);
-	assert.equal(speechCommandsForMessage('Hi', 'linux', false).length, 3);
-	assert.equal(
-		speechCommandsForMessage('Hi', 'linux', true)[0]?.[0],
-		'powershell.exe',
-	);
-});
+	async executeAction(action: WorkflowAction): Promise<Result<void>> {
+		this.executed.push(action);
+		return this.onAction(action);
+	}
 
-void test('WorkflowRunner run marks is_run, launches actions sequentially, fires alerts, and completes', async () => {
+	async speak(message: string): Promise<Result<void>> {
+		this.spoken.push(message);
+		return {ok: true, value: undefined};
+	}
+}
+
+/**
+Waits briefly so async launch actions and interval ticks execute.
+*/
+async function delay(milliseconds: number): Promise<void> {
+	await new Promise(resolve => {
+		setTimeout(resolve, milliseconds);
+	});
+}
+
+void test('WorkflowRunner opens actions sequentially, starts timer, fires alerts, and completes', async () => {
 	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		expectValue(
@@ -66,22 +58,15 @@ void test('WorkflowRunner run marks is_run, launches actions sequentially, fires
 		);
 
 		let now = 0;
-		const executed: WorkflowAction[] = [];
+		const platform = new FakePlatform();
 		const events: string[] = [];
-		const spoken: string[] = [];
 
 		const runner = new WorkflowRunner(store, {
 			now: () => now,
 			tickMilliseconds: 10,
-			async executeAction(action) {
-				executed.push(action);
-				return {ok: true, value: undefined};
-			},
+			platform,
 			onEvent(message) {
 				events.push(message);
-			},
-			speak(message) {
-				spoken.push(message);
 			},
 		});
 		store.bindRunningCheck(() => runner.getStatus().running);
@@ -95,40 +80,31 @@ void test('WorkflowRunner run marks is_run, launches actions sequentially, fires
 		const secondRun = await runner.run('focus');
 		assert.equal(secondRun.ok, false);
 
-		// Wait briefly for async launch actions and timer setup.
-		await new Promise(resolve => {
-			setTimeout(resolve, 25);
-		});
-		assert.deepEqual(executed, [
+		await delay(25);
+		assert.deepEqual(platform.executed, [
 			{type: 'open_app', app: 'notes'},
 			{type: 'open_url', url: 'https://example.com'},
 		]);
 
 		// Cross 5-minute threshold.
 		now = 65_000;
-		await new Promise(resolve => {
-			setTimeout(resolve, 25);
-		});
+		await delay(25);
 		assert.ok(events.some(event => event.includes('5 minutes left')));
-		assert.ok(spoken.some(line => line.includes('5 minutes left')));
+		assert.ok(platform.spoken.some(line => line.includes('5 minutes left')));
 
 		// Mute alerts and cross 1-minute threshold.
 		expectValue(runner.setAlerts(false));
 		now = 305_000;
-		await new Promise(resolve => {
-			setTimeout(resolve, 25);
-		});
+		await delay(25);
 		assert.ok(events.some(event => event.includes('1 minute left')));
 		assert.equal(
-			spoken.some(line => line.includes('1 minute left')),
+			platform.spoken.some(line => line.includes('1 minute left')),
 			false,
 		);
 
 		// Complete timer.
 		now = 365_000;
-		await new Promise(resolve => {
-			setTimeout(resolve, 25);
-		});
+		await delay(25);
 		assert.equal(runner.getStatus().running, false);
 		assert.ok(events.some(event => event.includes('Timer finished')));
 
@@ -138,56 +114,120 @@ void test('WorkflowRunner run marks is_run, launches actions sequentially, fires
 	});
 });
 
-void test('WorkflowRunner allows setAlerts anytime, cancels mid-launch on stop, and calls onQuit', async () => {
+void test('WorkflowRunner allows setAlerts anytime, cancels stale mid-launch run safely, and cleans up on quit', async () => {
 	await withTemporaryDirectory(async directory => {
 		const store = new WorkflowStore(directory);
 		expectValue(
 			await store.create(workflowInput('Slow', {apps: ['app-1', 'app-2']})),
 		);
+		expectValue(await store.create(workflowInput('Fast', {apps: ['fast-1']})));
 
-		let isQuitCalled = false;
 		const events: string[] = [];
-		const executed: string[] = [];
-		let deferredLaunch = Promise.withResolvers<void>();
+		const deferred = Promise.withResolvers<void>();
+		const platform = new FakePlatform(async action => {
+			if (action.type === 'open_app' && action.app === 'app-1') {
+				await deferred.promise;
+			}
+
+			return {ok: true, value: undefined};
+		});
 
 		const runner = new WorkflowRunner(store, {
 			tickMilliseconds: 10,
+			platform,
 			onEvent(message) {
 				events.push(message);
-			},
-			onQuit() {
-				isQuitCalled = true;
-			},
-			async executeAction(action) {
-				if (action.type === 'open_app') {
-					executed.push(action.app);
-				}
-
-				await deferredLaunch.promise;
-				return {ok: true, value: undefined};
 			},
 		});
 		store.bindRunningCheck(() => runner.getStatus().running);
 
-		// SetAlerts works while idle.
 		assert.equal(expectValue(runner.setAlerts(false)).alertsEnabled, false);
 		assert.equal(expectValue(runner.setAlerts(true)).alertsEnabled, true);
 		assert.equal(runner.stop().ok, false);
 
-		// Stop while launching cancels before the second action runs.
+		// Stop 'slow' mid-launch and immediately start 'fast'.
 		expectValue(await runner.run('slow'));
 		assert.equal(runner.getStatus().running, true);
-		const stopped = expectValue(runner.stop());
-		assert.equal(stopped.running, false);
-		deferredLaunch.resolve();
-		deferredLaunch = Promise.withResolvers<void>();
-		await new Promise(resolve => {
-			setTimeout(resolve, 20);
-		});
-		assert.deepEqual(executed, ['app-1']);
+		assert.equal(runner.getStatus().remainingSeconds, 25 * 60);
+		expectValue(runner.stop());
+		expectValue(await runner.run('fast'));
+
+		// Release the stale launch; 'app-2' must never run and 'fast' must stay active.
+		deferred.resolve();
+		await delay(30);
+		assert.deepEqual(platform.executed, [
+			{type: 'open_app', app: 'app-1'},
+			{type: 'open_app', app: 'fast-1'},
+		]);
+		assert.equal(runner.getStatus().workflow, 'fast');
 		assert.ok(events.some(event => event.includes('Stopped slow')));
 
 		expectValue(runner.quit());
-		assert.equal(isQuitCalled, true);
+		assert.equal(runner.getStatus().running, false);
+	});
+});
+
+void test('WorkflowRunner emits only the most urgent alert on a delayed tick', async () => {
+	await withTemporaryDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		expectValue(
+			await store.create(workflowInput('Long', {durationMinutes: 10})),
+		);
+
+		let now = 0;
+		const events: string[] = [];
+		const platform = new FakePlatform();
+		const runner = new WorkflowRunner(store, {
+			now: () => now,
+			tickMilliseconds: 10,
+			platform,
+			onEvent(message) {
+				events.push(message);
+			},
+		});
+		store.bindRunningCheck(() => runner.getStatus().running);
+
+		expectValue(await runner.run('long'));
+		await delay(20);
+
+		// Simulate laptop sleep jumping from 10m remaining straight down to 30s remaining.
+		now = 570_000;
+		await delay(25);
+		assert.deepEqual(events, ['1 minute left for long.']);
+		assert.deepEqual(platform.spoken, ['1 minute left for long.']);
+
+		expectValue(runner.quit());
+	});
+});
+
+void test('WorkflowRunner skips redundant 5-minute alert for a 5-minute workflow', async () => {
+	await withTemporaryDirectory(async directory => {
+		const store = new WorkflowStore(directory);
+		expectValue(
+			await store.create(workflowInput('Five', {durationMinutes: 5})),
+		);
+
+		let now = 0;
+		const events: string[] = [];
+		const platform = new FakePlatform();
+		const runner = new WorkflowRunner(store, {
+			now: () => now,
+			tickMilliseconds: 10,
+			platform,
+			onEvent(message) {
+				events.push(message);
+			},
+		});
+		store.bindRunningCheck(() => runner.getStatus().running);
+
+		expectValue(await runner.run('five'));
+		await delay(25);
+		assert.deepEqual(events, []);
+
+		now = 245_000;
+		await delay(25);
+		assert.deepEqual(events, ['1 minute left for five.']);
+
+		expectValue(runner.quit());
 	});
 });
