@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFile, writeFile} from 'node:fs/promises';
+import {readdir, readFile, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -53,27 +53,15 @@ void test('formatLogLine and truncateForLog produce single-line structured entri
 	);
 });
 
-void test('createFileLogger separates info, error, and agent traces into 3 files', async () => {
+void test('createFileLogger separates info and error logs into 2 files', async () => {
 	await withTemporaryDirectory(async directory => {
 		const logger = createFileLogger(directory);
 		logger.info('frontend', 'app.start', {rows: 24});
 		logger.error('backend', 'store.create.failed', {error: 'Duplicate name'});
-		logger.trace({
-			traceId: 'abc123def456',
-			event: 'prompt.start',
-			fields: {promptChars: 12},
-		});
-		logger.trace({
-			traceId: 'abc123def456',
-			event: 'tool.call.request',
-			fields: {tool: 'show_workflow'},
-		});
-		logger.trace({
-			traceId: 'abc123def456',
-			event: 'prompt.error',
-			level: 'error',
-			fields: {error: 'boom'},
-		});
+
+		const entries = await readdir(directory);
+		const files = entries.toSorted();
+		assert.deepEqual(files, [LOG_FILE_NAMES.error, LOG_FILE_NAMES.info]);
 
 		const infoText = await readFile(
 			path.join(directory, LOG_FILE_NAMES.info),
@@ -83,33 +71,15 @@ void test('createFileLogger separates info, error, and agent traces into 3 files
 			path.join(directory, LOG_FILE_NAMES.error),
 			'utf8',
 		);
-		const tracesText = await readFile(
-			path.join(directory, LOG_FILE_NAMES.traces),
-			'utf8',
-		);
 
 		assert.match(infoText, /INFO\s+\[frontend\] app\.start - rows=24/v);
 		assert.doesNotMatch(infoText, /store\.create\.failed/v);
-		assert.doesNotMatch(infoText, /prompt\.start/v);
 
 		assert.match(
 			errorText,
 			/ERROR \[backend\] store\.create\.failed - error="Duplicate name"/v,
 		);
 		assert.doesNotMatch(errorText, /app\.start/v);
-
-		assert.match(
-			tracesText,
-			/INFO\s+\[agent\] agent\.invocation \[abc123def456\] - prompt\.start - promptChars=12/v,
-		);
-		assert.match(
-			tracesText,
-			/INFO\s+\[agent\] agent\.trace \[abc123def456\] - tool\.call\.request - tool=show_workflow/v,
-		);
-		assert.match(
-			tracesText,
-			/ERROR \[agent\] agent\.invocation \[abc123def456\] - prompt\.error - error=boom/v,
-		);
 	});
 });
 
@@ -120,7 +90,6 @@ void test('createFileLogger swallows filesystem errors when target path is not a
 		const logger = createFileLogger(blockingFile);
 		logger.info('backend', 'noop');
 		logger.error('backend', 'noop');
-		logger.trace({traceId: '1', event: 'prompt.start'});
 		assert.equal(await readFile(blockingFile, 'utf8'), 'x');
 	});
 });

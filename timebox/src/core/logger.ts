@@ -1,4 +1,3 @@
-import {randomBytes} from 'node:crypto';
 import {appendFileSync, mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
@@ -7,21 +6,13 @@ import process from 'node:process';
 export const LOG_FILE_NAMES = {
 	info: 'info.log',
 	error: 'error.log',
-	traces: 'traces.log',
 } as const;
 
-export type LogSource = 'frontend' | 'backend' | 'agent';
+export type LogSource = 'frontend' | 'backend';
 
 export type LogLevel = 'info' | 'error';
 
 export type LogFields = Readonly<Record<string, unknown>>;
-
-export type AgentTraceEvent = {
-	traceId: string;
-	event: string;
-	level?: LogLevel;
-	fields?: LogFields;
-};
 
 export type TimeboxLogger = {
 	/**
@@ -32,10 +23,6 @@ export type TimeboxLogger = {
 	Records an error event in `error.log`.
 	*/
 	error: (source: LogSource, event: string, fields?: LogFields) => void;
-	/**
-	Records a detailed agent trace event in `traces.log`.
-	*/
-	trace: (event: AgentTraceEvent) => void;
 };
 
 const DEFAULT_MAX_VALUE_LENGTH = 400;
@@ -52,14 +39,6 @@ export function defaultLogsDirectory(
 	return customDirectory === undefined || customDirectory === ''
 		? path.join(homedir(), '.timebox', 'logs')
 		: customDirectory;
-}
-
-/**
- Generates a short random hex trace identifier for correlating one agent invocation.
- @returns 12-character lowercase hex string.
- */
-export function createTraceId(): string {
-	return randomBytes(6).toString('hex');
 }
 
 /**
@@ -126,7 +105,7 @@ function formatFields(fields?: LogFields): string {
  Formats a single structured log line matching `<ISO> <LEVEL> [<source>] <event>[ - <fields>]`.
  @param level Severity label (`info` or `error`).
  @param source Subsystem emitting the log entry.
- @param event Event name or trace prefix.
+ @param event Event name.
  @param fields Optional structured key/value metadata.
  @param timestamp Optional ISO timestamp override for deterministic tests.
  @returns Single-line formatted log entry without trailing newline.
@@ -156,14 +135,13 @@ export function createNoopLogger(): TimeboxLogger {
 	return {
 		info: noop,
 		error: noop,
-		trace: noop,
 	};
 }
 
 /**
- Creates a file-backed logger that writes to three separate files inside `directory`:
- `info.log`, `error.log`, and `traces.log`. All filesystem errors are swallowed so logging
- never crashes the application or corrupts the terminal UI.
+ Creates a file-backed logger that writes to `info.log` and `error.log` inside `directory`.
+ All filesystem errors are swallowed so logging never crashes the application or corrupts
+ the terminal UI.
  @param directory Target log directory (defaults to `defaultLogsDirectory()`).
  @returns File-backed `TimeboxLogger` instance.
  */
@@ -173,7 +151,6 @@ export function createFileLogger(
 	const paths = {
 		info: path.join(directory, LOG_FILE_NAMES.info),
 		error: path.join(directory, LOG_FILE_NAMES.error),
-		traces: path.join(directory, LOG_FILE_NAMES.traces),
 	};
 
 	let isInitialized = false;
@@ -186,7 +163,6 @@ export function createFileLogger(
 		mkdirSync(directory, {recursive: true});
 		appendFileSync(paths.info, '', 'utf8');
 		appendFileSync(paths.error, '', 'utf8');
-		appendFileSync(paths.traces, '', 'utf8');
 		isInitialized = true;
 	};
 
@@ -211,20 +187,6 @@ export function createFileLogger(
 		},
 		error(source, event, fields) {
 			writeLine(paths.error, formatLogLine('error', source, event, fields));
-		},
-		trace({traceId, event, level = 'info', fields}) {
-			const category = event.startsWith('prompt.')
-				? 'agent.invocation'
-				: 'agent.trace';
-			writeLine(
-				paths.traces,
-				formatLogLine(
-					level,
-					'agent',
-					`${category} [${traceId}] - ${event}`,
-					fields,
-				),
-			);
 		},
 	};
 }

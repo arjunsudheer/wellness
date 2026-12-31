@@ -30,9 +30,6 @@ void test('handleSlashCommand delegates commands directly to core and updates st
 			error(_source, event) {
 				errorEvents.push(event);
 			},
-			trace() {
-				// No-op in test.
-			},
 		};
 
 		const context = {
@@ -75,6 +72,9 @@ void test('handleSlashCommand delegates commands directly to core and updates st
 		await handleSlashCommand('/delete study', context);
 		assert.match(responses.at(-1) ?? '', /Deleted workflow study/v);
 
+		await handleSlashCommand('show', context);
+		assert.match(responses.at(-1) ?? '', /must start with \//iv);
+
 		await handleSlashCommand('/bogus', context);
 		assert.match(responses.at(-1) ?? '', /Unknown command/v);
 
@@ -82,6 +82,7 @@ void test('handleSlashCommand delegates commands directly to core and updates st
 		assert.equal(isExited, true);
 		assert.ok(infoEvents.includes('command.dispatch'));
 		assert.ok(infoEvents.includes('app.exit'));
+		assert.ok(errorEvents.includes('command.missing_slash'));
 		assert.ok(errorEvents.includes('command.failed'));
 		assert.ok(errorEvents.includes('command.unknown'));
 	});

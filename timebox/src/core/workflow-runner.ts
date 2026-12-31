@@ -501,14 +501,14 @@ export class WorkflowRunner {
 
 	/**
 	 Attaches or replaces the cleanup callback invoked when `quit()` runs.
-	 @param onQuit Cleanup handler (for example, disposing the sandboxed agent session).
+	 @param onQuit Cleanup handler invoked during shutdown.
 	 */
 	bindQuitHandler(onQuit: () => void): void {
 		this.onQuit = onQuit;
 	}
 
 	/**
-	 Returns the current runtime status for the TUI status bar and agent checks.
+	 Returns the current runtime status for the TUI status bar.
 	 @returns Active workflow name, remaining seconds, alert flag, and running flag.
 	 */
 	getStatus(): RunnerStatus {

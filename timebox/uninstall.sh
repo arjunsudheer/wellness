@@ -13,7 +13,6 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 local_prefix="$HOME/.local"
 local_bin="$local_prefix/bin"
 systemd_user_dir="$HOME/.config/systemd/user"
-agent_image="${TIMEBOX_AGENT_IMAGE:-timebox-agent:latest}"
 
 unescape_systemd_quoted() {
 	local val="$1"
@@ -119,30 +118,7 @@ else
 	fi
 fi
 
-# 2. Remove Docker containers & image
-docker_status=""
-if ! command -v docker >/dev/null 2>&1; then
-	docker_status="Skipped Docker cleanup (docker is not installed). Image '$agent_image' may still exist if created elsewhere."
-elif ! docker info >/dev/null 2>&1; then
-	docker_status="Skipped Docker cleanup (Docker daemon is not running or not accessible). Start Docker and run: docker image rm '$agent_image'"
-else
-	all_containers="$(docker ps -aq --filter "ancestor=$agent_image" 2>/dev/null || true)"
-	if [[ -n "$all_containers" ]]; then
-		# shellcheck disable=SC2086
-		docker rm -f $all_containers >/dev/null 2>&1 || true
-	fi
-	if docker image inspect "$agent_image" >/dev/null 2>&1; then
-		if docker_rm_err="$(docker image rm "$agent_image" 2>&1)"; then
-			docker_status="Removed agent Docker image ($agent_image)."
-		else
-			docker_status="Failed to remove agent Docker image ($agent_image): $docker_rm_err"
-		fi
-	else
-		docker_status="No agent Docker image found ($agent_image)."
-	fi
-fi
-
-# 3. Uninstall CLI package & binary
+# 2. Uninstall CLI package & binary
 cli_status="No globally installed 'timebox' CLI found."
 if command -v npm >/dev/null 2>&1; then
 	if npm ls --global --prefix "$local_prefix" timebox >/dev/null 2>&1; then
@@ -155,7 +131,7 @@ if [[ -e "$local_bin/timebox" || -L "$local_bin/timebox" ]]; then
 	cli_status="Removed 'timebox' binary from $local_bin."
 fi
 
-# 4. Strip installer block from shell startup files
+# 3. Strip installer block from shell startup files
 cleaned_files=()
 for startup_file in "$HOME/.bashrc" "$HOME/.zshrc"; do
 	if [[ -f "$startup_file" ]] && grep -Fq '# Timebox installer' "$startup_file"; then
@@ -164,10 +140,10 @@ for startup_file in "$HOME/.bashrc" "$HOME/.zshrc"; do
 	fi
 done
 
-# 5. Remove build artifacts
+# 4. Remove build artifacts
 rm -rf "$script_dir/dist" "$script_dir/dist-test"
 
-# 6. Optionally purge workflow data
+# 5. Optionally purge workflow data
 data_status=""
 if [[ "$purge" == true ]]; then
 	if [[ "$data_dir" == "/" || "$data_dir" == "$HOME" || -z "$data_dir" ]]; then
@@ -189,11 +165,9 @@ else
 fi
 
 printf '%s\n' "$systemd_status"
-printf '%s\n' "$docker_status"
 printf '%s\n' "$cli_status"
 if [[ ${#cleaned_files[@]} -gt 0 ]]; then
 	printf 'Removed Timebox block from: %s\n' "${cleaned_files[*]}"
 fi
 printf 'Removed build artifacts (dist/, dist-test/).\n'
 printf '%s\n' "$data_status"
-printf 'Your llama.cpp installation and downloaded models were left untouched.\n'

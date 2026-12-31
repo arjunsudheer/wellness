@@ -2,19 +2,17 @@ import {Box, Text} from 'ink';
 import type {RunnerStatus} from '../core/index.js';
 
 type StatusBarProps = {
-	agentBusy: boolean;
 	status: RunnerStatus;
 };
 
 /**
  Renders the single-row status bar spaced across the terminal width with `justifyContent="space-between"`.
- Shows the active workflow, agent state, remaining whole minutes, and alert toggle.
- @param props Agent busy state and current `RunnerStatus` snapshot.
- @param props.agentBusy Whether the agent is currently processing a prompt.
+ Shows the active workflow, remaining whole minutes, and alert toggle.
+ @param props Current `RunnerStatus` snapshot.
  @param props.status Current workflow runner status snapshot.
  @returns Ink status-bar row element.
  */
-export function StatusBar({agentBusy, status}: StatusBarProps) {
+export function StatusBar({status}: StatusBarProps) {
 	const workflowStatus = status.workflow === '' ? 'idle' : status.workflow;
 
 	return (
@@ -23,12 +21,6 @@ export function StatusBar({agentBusy, status}: StatusBarProps) {
 				WORKFLOW{' '}
 				<Text color={workflowStatus === 'idle' ? 'gray' : 'cyan'}>
 					{workflowStatus}
-				</Text>
-			</Text>
-			<Text>
-				AGENT{' '}
-				<Text color={agentBusy ? 'magenta' : 'gray'}>
-					{agentBusy ? 'thinking' : 'idle'}
 				</Text>
 			</Text>
 			<Text>

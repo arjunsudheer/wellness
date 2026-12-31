@@ -1,7 +1,6 @@
 import process from 'node:process';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, useApp, useInput, useWindowSize} from 'ink';
-import {createTimeboxAgentSession} from '../agent/index.js';
 import {
 	createFileLogger,
 	createTimeboxCore,
@@ -33,8 +32,7 @@ export type AppProps = {
 };
 
 /**
- Renders the full-screen Timebox interface and routes input to `core/` (slash commands)
- or `agent/` (plaintext messages).
+ Renders the full-screen Timebox interface and routes slash commands to `core/`.
  Polls `core/` for timer updates only while a workflow is running.
  */
 export default function App({logger: injectedLogger}: AppProps = {}) {
@@ -44,7 +42,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [activeCreateSession, setActiveCreateSession] =
 		useState<CreateSession>();
-	const [agentBusy, setAgentBusy] = useState(false);
 	const [status, setStatus] = useState<RunnerStatus>(INITIAL_STATUS);
 	const nextIdRef = useRef(1);
 	const mountedRef = useRef(true);
@@ -60,10 +57,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		() => createTimeboxCore(defaultWorkflowsDirectory(), {logger}),
 		[logger],
 	);
-	const agent = useMemo(
-		() => createTimeboxAgentSession({store, runner, logger}),
-		[store, runner, logger],
-	);
 
 	// Track mount lifetime and wire clean teardown on unmount / quit.
 	useEffect(() => {
@@ -75,15 +68,12 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		runner.bindEventHandler(message => {
 			onEventRef.current(message);
 		});
-		runner.bindQuitHandler(() => {
-			agent.dispose();
-		});
 		return () => {
 			mountedRef.current = false;
 			logger.info('frontend', 'app.exit', {reason: 'unmount'});
 			runner.quit();
 		};
-	}, [logger, runner, agent]);
+	}, [logger, runner]);
 
 	// Enable xterm alternate scroll mode so mouse-wheel events arrive as Up/Down arrows in the alternate screen.
 	useEffect(() => {
@@ -160,13 +150,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 		[addMessage],
 	);
 
-	const respondAgent = useCallback(
-		(text: string) => {
-			addMessage('agent', text);
-		},
-		[addMessage],
-	);
-
 	const appendStatusMessage = useCallback(
 		async (prefix?: string) => {
 			const statusMessage = await loadStatusMessage(store);
@@ -216,7 +199,7 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	// Populate the initial status message once on mount.
 	useEffect(() => {
 		void appendStatusMessage(
-			'Welcome to Timebox! Type /help for commands, or send a message to the agent.',
+			'Welcome to Timebox! Type /help for available commands.',
 		);
 	}, [appendStatusMessage]);
 
@@ -333,37 +316,6 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 
 		addMessage('you', command);
 
-		if (!command.startsWith('/')) {
-			setAgentBusy(true);
-			const startedAt = Date.now();
-			logger.info('frontend', 'agent.submit', {promptChars: command.length});
-			try {
-				const result = await agent.promptAgent(command);
-				const durationMs = Date.now() - startedAt;
-				if (result.ok) {
-					logger.info('frontend', 'agent.reply', {
-						durationMs,
-						responseChars: result.value.length,
-					});
-				} else {
-					logger.error('frontend', 'agent.failed', {
-						durationMs,
-						error: result.message,
-					});
-				}
-
-				respondAgent(result.ok ? result.value : result.message);
-			} finally {
-				if (mountedRef.current) {
-					setAgentBusy(false);
-				}
-
-				syncStatus();
-			}
-
-			return;
-		}
-
 		await handleSlashCommand(command, {
 			store,
 			runner,
@@ -392,9 +344,7 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 	const viewportHeight = Math.max(3, size.rows - 5);
 	const placeholder = activeCreateSession
 		? `Answer: ${CREATE_PROMPTS[activeCreateSession.index]?.prompt} (or /cancel)`
-		: agentBusy
-			? 'Agent is thinking...'
-			: 'Message or /command';
+		: 'Type a /command';
 
 	return (
 		<Box flexDirection="column" width={size.columns} height={size.rows}>
@@ -404,7 +354,7 @@ export default function App({logger: injectedLogger}: AppProps = {}) {
 				viewportHeight={viewportHeight}
 				allowHomeEndScroll={input === ''}
 			/>
-			<StatusBar agentBusy={agentBusy} status={status} />
+			<StatusBar status={status} />
 			<InputBox
 				value={input}
 				placeholder={placeholder}

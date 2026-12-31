@@ -31,28 +31,28 @@ void test('buildDivider stays within terminal width and shows scroll hints only 
 	assert.match(overflowScrolled, /4 more below/v);
 });
 
-void test('wrapMessage splits single words longer than available width and preserves agent role', () => {
+void test('wrapMessage splits single words longer than available width and preserves whitespace', () => {
 	const lines = wrapMessage({id: 1, role: 'timebox', text: 'a'.repeat(40)}, 24);
 	assert.ok(lines.length >= 3);
 	assert.equal(lines.map(line => line.text.trim()).join(''), 'a'.repeat(40));
 
-	const agentLines = wrapMessage(
-		{id: 2, role: 'agent', text: 'hello world'},
-		40,
-	);
-	assert.equal(agentLines[0]?.role, 'agent');
-	assert.equal(agentLines[0]?.first, true);
+	const youLines = wrapMessage({id: 2, role: 'you', text: 'hello world'}, 40);
+	assert.equal(youLines[0]?.role, 'you');
+	assert.equal(youLines[0]?.first, true);
 
 	const indented = wrapMessage(
-		{id: 3, role: 'agent', text: '  alpha   beta\n    gamma'},
+		{id: 3, role: 'timebox', text: '  alpha   beta\n    gamma'},
 		40,
 	);
 	assert.deepEqual(
 		indented.map(line => line.text),
-		['  alpha   beta', '            gamma'],
+		['  alpha   beta', '              gamma'],
 	);
 
-	const emoji = wrapMessage({id: 4, role: 'agent', text: '🚀'.repeat(12)}, 18);
+	const emoji = wrapMessage(
+		{id: 4, role: 'timebox', text: '🚀'.repeat(12)},
+		18,
+	);
 	assert.equal(emoji.map(line => line.text.trim()).join(''), '🚀'.repeat(12));
 
 	const bold = wrapMessage(
@@ -68,13 +68,13 @@ void test('wrapMessage splits single words longer than available width and prese
 	assert.equal(bold[1]?.bold, false);
 });
 
-void test('buildTranscriptLines appends a non-empty blank line after each timebox or agent response', () => {
+void test('buildTranscriptLines appends a non-empty blank line after each timebox response', () => {
 	const lines = buildTranscriptLines(
 		[
 			{id: 1, role: 'timebox', text: 'Status'},
-			{id: 2, role: 'you', text: 'first prompt'},
-			{id: 3, role: 'agent', text: 'first reply'},
-			{id: 4, role: 'you', text: 'second prompt'},
+			{id: 2, role: 'you', text: '/show'},
+			{id: 3, role: 'timebox', text: 'first reply'},
+			{id: 4, role: 'you', text: '/help'},
 			{id: 5, role: 'timebox', text: 'second reply'},
 		],
 		80,
@@ -87,10 +87,10 @@ void test('buildTranscriptLines appends a non-empty blank line after each timebo
 		[
 			'timebox:Status',
 			'<blank>',
-			'you:first prompt',
-			'agent:first reply',
+			'you:/show',
+			'timebox:first reply',
 			'<blank>',
-			'you:second prompt',
+			'you:/help',
 			'timebox:second reply',
 			'<blank>',
 		],

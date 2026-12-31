@@ -43,8 +43,8 @@ export async function loadStatusMessage(
 }
 
 /**
- Dispatches a trimmed slash command (including its leading `/`) directly to `core/`.
- @param command Raw trimmed slash command entered by the user.
+ Dispatches a trimmed command directly to `core/`, rejecting inputs without a leading `/`.
+ @param command Raw trimmed command entered by the user.
  @param context Core handles, response writer, create-wizard starter, and exit callback.
  */
 export async function handleSlashCommand(
@@ -53,6 +53,14 @@ export async function handleSlashCommand(
 ): Promise<void> {
 	const {store, runner, respond, startCreate, exit} = context;
 	const logger = context.logger ?? createNoopLogger();
+	if (!command.startsWith('/')) {
+		logger.error('frontend', 'command.missing_slash', {
+			inputChars: command.length,
+		});
+		respond('Commands must start with /. Type /help for available commands.');
+		return;
+	}
+
 	const [name = '', ...arguments_] = command.slice(1).split(/\s+/v);
 	const commandName = name.toLowerCase();
 	const rawName = arguments_.join(' ').trim();

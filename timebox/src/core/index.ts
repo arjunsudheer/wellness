@@ -5,19 +5,12 @@ import {defaultWorkflowsDirectory, WorkflowStore} from './workflow-store.js';
 export {
 	createFileLogger,
 	createNoopLogger,
-	createTraceId,
 	defaultLogsDirectory,
 	formatLogLine,
 	LOG_FILE_NAMES,
 	truncateForLog,
 } from './logger.js';
-export type {
-	AgentTraceEvent,
-	LogFields,
-	LogLevel,
-	LogSource,
-	TimeboxLogger,
-} from './logger.js';
+export type {LogFields, LogLevel, LogSource, TimeboxLogger} from './logger.js';
 
 export {
 	commandForAction,
