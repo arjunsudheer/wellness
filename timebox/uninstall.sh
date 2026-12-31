@@ -12,7 +12,10 @@ fi
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 local_prefix="$HOME/.local"
 local_bin="$local_prefix/bin"
+os_name="$(uname -s)"
 systemd_user_dir="$HOME/.config/systemd/user"
+launchd_label="com.timebox.reset"
+launchd_plist="$HOME/Library/LaunchAgents/$launchd_label.plist"
 
 unescape_systemd_quoted() {
 	local val="$1"
@@ -75,46 +78,77 @@ strip_timebox_block() {
 	mv "$tmp_file" "$startup_file"
 }
 
-# Resolve TIMEBOX_DATA_DIR from env, falling back to the systemd unit if present.
+# Resolve TIMEBOX_DATA_DIR from env, falling back to the scheduler config if present.
 data_dir="${TIMEBOX_DATA_DIR:-}"
-data_dir_from_unit=false
+data_dir_source=""
 if [[ -z "$data_dir" ]] && [[ -f "$systemd_user_dir/timebox-reset.service" ]]; then
 	raw_env_line="$(grep '^Environment="TIMEBOX_DATA_DIR=' "$systemd_user_dir/timebox-reset.service" | head -n 1 || true)"
 	if [[ -n "$raw_env_line" ]]; then
 		raw_val="${raw_env_line#Environment=\"TIMEBOX_DATA_DIR=}"
 		raw_val="${raw_val%\"}"
 		data_dir="$(unescape_systemd_quoted "$raw_val")"
-		data_dir_from_unit=true
+		data_dir_source="timebox-reset.service"
+	fi
+elif [[ -z "$data_dir" ]] && [[ -f "$launchd_plist" ]] && command -v plutil >/dev/null 2>&1; then
+	plist_data_dir="$(plutil -extract EnvironmentVariables.TIMEBOX_DATA_DIR raw -o - "$launchd_plist" 2>/dev/null || true)"
+	if [[ -n "$plist_data_dir" ]]; then
+		data_dir="$plist_data_dir"
+		data_dir_source="$launchd_label.plist"
 	fi
 fi
 if [[ -z "$data_dir" ]]; then
 	data_dir="$HOME/.timebox"
 fi
 
-# 1. Remove systemd timer & service
-systemd_had_units=false
-if [[ -e "$systemd_user_dir/timebox-reset.timer" || -e "$systemd_user_dir/timebox-reset.service" ]]; then
-	systemd_had_units=true
-fi
+# 1. Remove daily reset scheduler (launchctl on macOS, systemd on Linux/WSL)
+scheduler_status=""
+if [[ "$os_name" == "Darwin" ]]; then
+	launchd_had_plist=false
+	if [[ -e "$launchd_plist" ]]; then
+		launchd_had_plist=true
+	fi
 
-systemd_status=""
-if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-	systemctl --user disable --now timebox-reset.timer 2>/dev/null || true
-	systemctl --user stop timebox-reset.service 2>/dev/null || true
-	rm -f "$systemd_user_dir/timebox-reset.timer" "$systemd_user_dir/timebox-reset.service"
-	systemctl --user daemon-reload 2>/dev/null || true
-	systemctl --user reset-failed timebox-reset.service timebox-reset.timer 2>/dev/null || true
-	if [[ "$systemd_had_units" == true ]]; then
-		systemd_status="Removed systemd timer and service (timebox-reset.timer / timebox-reset.service)."
+	if command -v launchctl >/dev/null 2>&1; then
+		uid="$(id -u)"
+		launchctl bootout "gui/$uid/$launchd_label" 2>/dev/null || true
+		rm -f "$launchd_plist"
+		if [[ "$launchd_had_plist" == true ]]; then
+			scheduler_status="Unloaded and removed launchctl LaunchAgent ($launchd_plist)."
+		else
+			scheduler_status="No launchctl LaunchAgent found ($launchd_plist)."
+		fi
 	else
-		systemd_status="No systemd units found for timebox-reset."
+		rm -f "$launchd_plist"
+		if [[ "$launchd_had_plist" == true ]]; then
+			scheduler_status="Deleted launchctl plist ($launchd_plist), but could not run 'launchctl' to unload it."
+		else
+			scheduler_status="Skipped launchctl cleanup (no plist found and 'launchctl' not available)."
+		fi
 	fi
 else
-	rm -f "$systemd_user_dir/timebox-reset.timer" "$systemd_user_dir/timebox-reset.service"
-	if [[ "$systemd_had_units" == true ]]; then
-		systemd_status="Deleted systemd unit files, but could not run 'systemctl --user' to stop/disable them."
+	systemd_had_units=false
+	if [[ -e "$systemd_user_dir/timebox-reset.timer" || -e "$systemd_user_dir/timebox-reset.service" ]]; then
+		systemd_had_units=true
+	fi
+
+	if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+		systemctl --user disable --now timebox-reset.timer 2>/dev/null || true
+		systemctl --user stop timebox-reset.service 2>/dev/null || true
+		rm -f "$systemd_user_dir/timebox-reset.timer" "$systemd_user_dir/timebox-reset.service"
+		systemctl --user daemon-reload 2>/dev/null || true
+		systemctl --user reset-failed timebox-reset.service timebox-reset.timer 2>/dev/null || true
+		if [[ "$systemd_had_units" == true ]]; then
+			scheduler_status="Removed systemd timer and service (timebox-reset.timer / timebox-reset.service)."
+		else
+			scheduler_status="No systemd units found for timebox-reset."
+		fi
 	else
-		systemd_status="Skipped systemd cleanup (no unit files found and no active systemctl user session)."
+		rm -f "$systemd_user_dir/timebox-reset.timer" "$systemd_user_dir/timebox-reset.service"
+		if [[ "$systemd_had_units" == true ]]; then
+			scheduler_status="Deleted systemd unit files, but could not run 'systemctl --user' to stop/disable them."
+		else
+			scheduler_status="Skipped systemd cleanup (no unit files found and no active systemctl user session)."
+		fi
 	fi
 fi
 
@@ -152,8 +186,8 @@ if [[ "$purge" == true ]]; then
 	fi
 	if [[ -e "$data_dir" ]]; then
 		rm -rf "$data_dir"
-		if [[ "$data_dir_from_unit" == true ]]; then
-			data_status="Removed workflow data ($data_dir, detected from timebox-reset.service)."
+		if [[ -n "$data_dir_source" ]]; then
+			data_status="Removed workflow data ($data_dir, detected from $data_dir_source)."
 		else
 			data_status="Removed workflow data ($data_dir)."
 		fi
@@ -164,7 +198,7 @@ else
 	data_status="Kept saved workflows in $data_dir (re-run with --purge to remove them)."
 fi
 
-printf '%s\n' "$systemd_status"
+printf '%s\n' "$scheduler_status"
 printf '%s\n' "$cli_status"
 if [[ ${#cleaned_files[@]} -gt 0 ]]; then
 	printf 'Removed Timebox block from: %s\n' "${cleaned_files[*]}"

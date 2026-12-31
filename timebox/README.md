@@ -7,7 +7,7 @@ Timebox is a terminal app for running timed daily workflows. Each workflow opens
 ### Requirements
 
 - Node.js 24.15.0 or newer (with `npm`)
-- An active `systemd` user session (used for the daily midnight status reset)
+- An active `systemd` user session on Linux/WSL, or `launchctl` on macOS (used for the daily midnight status reset)
 - Bash or Zsh as your login shell
 
 ### Install
@@ -78,7 +78,7 @@ All commands start with `/` and are handled directly and deterministically by Ti
 
 Project layout:
 
-- `src/core` — workflow model, JSON store, runner, timer clock, daily reset script (`reset-status.ts`), and tests
+- `src/core` — workflow model, JSON store, platform launchers (`platform.ts`), runner, daily reset script (`reset-status.ts`), and tests
 - `src/tui` — Ink terminal UI, slash-command dispatcher, formatters, and component-scoped tests
 
 ## How Timebox Works
@@ -110,7 +110,7 @@ Workflows are stored as plain JSON files at `~/.timebox/workflows/<name>.json` (
 
 ### Completion tracking & daily reset
 
-Starting a workflow sets `is_run` to `true` immediately (even if you stop the timer early) so starting the session counts as running it for the day. A `systemd` user timer (`timebox-reset.timer`) invokes `dist/core/reset-status.js` daily at midnight to reset `is_run` back to `false` across all workflows.
+Starting a workflow sets `is_run` to `true` immediately (even if you stop the timer early) so starting the session counts as running it for the day. On Linux/WSL, a `systemd` user timer (`timebox-reset.timer`) invokes `dist/core/reset-status.js` daily at midnight to reset `is_run` back to `false` across all workflows. On macOS, a `launchctl` LaunchAgent (`~/Library/LaunchAgents/com.timebox.reset.plist`) runs the same reset script daily at `00:00`.
 
 ### App launching & WSL support
 
