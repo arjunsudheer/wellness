@@ -1,7 +1,0 @@
-{
-  "recommendations": [
-    "ms-playwright.playwright",
-    "vitest.explorer",
-    "vscjava.vscode-java-test"
-  ]
-}
