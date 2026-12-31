@@ -8,13 +8,9 @@ export {
 	LOG_FILE_NAMES,
 } from './logger.js';
 
-export {
-	commandForAction,
-	isWslEnvironment,
-	speechCommandsForMessage,
-	WORKFLOW_STOPPED_MESSAGE,
-	WorkflowRunner,
-} from './workflow-runner.js';
+export {createWorkflowPlatform} from './platform.js';
+export type {WorkflowPlatform} from './platform.js';
+export {WorkflowRunner} from './workflow-runner.js';
 export type {RunnerStatus, WorkflowRunnerOptions} from './workflow-runner.js';
 export {
 	defaultWorkflowsDirectory,

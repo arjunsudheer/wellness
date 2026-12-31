@@ -114,7 +114,7 @@ Starting a workflow sets `is_run` to `true` immediately (even if you stop the ti
 
 ### App launching & WSL support
 
-Workflow actions launch detached via OS-native commands (`open` on macOS, `xdg-open` on Linux, `explorer.exe` on Windows) before the countdown timer starts. Inside WSL, Timebox launches apps, URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux paths with `wslpath -w`. Because of that, WSL users should specify Windows executable names on `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
+Workflow actions launch detached via OS-native commands (`open` on macOS, `xdg-open` on Linux) before the countdown timer starts. Inside WSL, Timebox launches apps, URLs, and files through Windows (`powershell.exe` `Start-Process`) and converts Linux paths with `wslpath -w`. Because of that, WSL users should specify Windows executable names on `PATH` or `App Paths` (e.g., `notepad`, `calc`, `msedge`), full Windows paths, or protocol URIs rather than Start Menu display names.
 
 ### Logging
 

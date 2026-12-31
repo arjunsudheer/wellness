@@ -12,9 +12,9 @@ import {handleSlashCommand, helpText, loadStatusMessage} from '../commands.js';
 void test('handleSlashCommand delegates commands directly to core and updates status/help', async () => {
 	await withTemporaryDirectory(async directory => {
 		const core = createTimeboxCore(directory, {
-			executeAction: async () => ({ok: true, value: undefined}),
-			speak() {
-				// No-op in tests.
+			platform: {
+				executeAction: async () => ({ok: true, value: undefined}),
+				speak: async () => ({ok: true, value: undefined}),
 			},
 		});
 		const responses: string[] = [];

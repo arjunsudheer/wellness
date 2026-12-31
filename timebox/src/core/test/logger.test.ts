@@ -89,9 +89,9 @@ void test('createTimeboxCore logs store and runner INFO and ERROR events via tsl
 		});
 		const {store, runner} = createTimeboxCore(directory, {
 			logger,
-			executeAction: async () => ({ok: true, value: undefined}),
-			speak() {
-				// No-op in test.
+			platform: {
+				executeAction: async () => ({ok: true, value: undefined}),
+				speak: async () => ({ok: true, value: undefined}),
 			},
 		});
 
